@@ -1,6 +1,11 @@
 "about.body" = "停靠在屏幕边缘的便笺。\n\n⌥⌘N  新建便笺      ⌥⌘A  所有便笺      ⌥⌘L  归档\n在便笺中 — Esc 关闭，⌘F 查找，⌘. 切换颜色，⌘⌫ 删除。\n\n便笺保存在本机的 SQLite 数据库中，正文使用 AES-GCM 加密。便笺绝不会离开这台 Mac；应用唯一的网络请求是更新检查，并且可以关闭。";
 
 "action.archive" = "归档";
+"action.save_markdown" = "存储";
+"action.markdown_saved" = "已存储";
+"help.save_markdown" = "将当前便笺存储为 Markdown（.md）文件…";
+"export.save_markdown_title" = "存储 Markdown";
+"export.save_markdown_message" = "将当前便笺的副本存入课程文件夹或其他位置。";
 "action.close" = "关闭";
 "action.cycle_colour" = "切换颜色";
 "action.delete" = "删除";
@@ -21,6 +26,11 @@
 "color.mint" = "薄荷绿";
 "color.sand" = "沙褐色";
 "color.slate" = "石板灰";
+"action.marker_colour" = "便笺颜色";
+"marker.neutral" = "暖白";
+"marker.blue" = "灰蓝";
+"marker.sage" = "鼠尾草绿";
+"marker.ochre" = "淡赭黄";
 
 "date.just_now" = "刚刚";
 
@@ -94,6 +104,8 @@
 "menu.all_notes" = "所有便笺";
 "menu.archive" = "归档";
 "menu.bigger_text" = "放大文本";
+"menu.browse_cards" = "浏览卡片";
+"menu.open_recent" = "最近便笺";
 "menu.check_automatically" = "自动检查";
 "menu.check_for_updates" = "检查更新…";
 "menu.copy" = "拷贝";
@@ -127,7 +139,7 @@
 "note.not_saved" = "尚未保存";
 "note.saved" = "已保存 · %@";
 "note.title_prompt" = "标题";
-"note.title_reset" = "恢复自动标题";
+"note.title_reset" = "清空标题";
 "note.untitled" = "新便笺";
 "notes.count" = "%ld 篇便笺";
 "notes.more" = "另外 %ld 篇便笺";
@@ -155,7 +167,14 @@
 
 "settings.notes.caption" = "设置便笺中的文字与格式。";
 "settings.notes.font" = "字体";
+"settings.notes.font_preview_sample" = "记录今天的想法\nEnglish notes\n0123456789";
+"settings.notes.font_preview_help" = "各款已安装字体使用同一参考字号展示；上方完整预览使用你选择的字号。字体缺少中文字形时，由 macOS 使用后备字体显示。";
 "settings.notes.font_size_value" = "%.1f 点";
+"settings.notes.preview" = "排版预览";
+"settings.notes.preview_body" = "记录今天的想法，用熟悉的文字写下细节，让长句自然换行，看看阅读是否轻松。\nEnglish notes, clear and simple. 0123456789\n下一段：留一点空间，继续记录。";
+"settings.notes.rhythm" = "便笺排版";
+"settings.notes.rhythm_sample" = "中文 Aa\n0123456789\nNext 段落";
+"settings.notes.rhythm_help" = "排版预设只调整行距、段距和内边距，保留当前字体和字号。";
 "settings.notes.markdown" = "输入时显示 Markdown 样式";
 "settings.notes.markdown_help" = "支持 **粗体**、*斜体*、`代码`、~~删除线~~、# 标题、> 引用和 [链接](url)；按住 ⌘ 点按可打开链接。文本仍以纯文本保存，只改变显示效果。";
 "settings.notes.note_size" = "便笺大小";
@@ -185,6 +204,29 @@
 "shortcut.press_keys" = "请按快捷键…";
 "shortcut.quick_capture" = "快速记录";
 "shortcut.toggle_task" = "切换任务状态";
+
+"rhythm.standard" = "标准";
+"rhythm.standard.description" = "沿用原有便笺间距，适合日常书写。";
+"rhythm.airy" = "宽松";
+"rhythm.airy.description" = "增加行距、段距和少量留白，阅读更舒展。";
+"rhythm.compact" = "紧凑";
+"rhythm.compact.description" = "缩小行距和段距，同时保留任务方块所需空间。";
+
+"slash.title" = "插入块";
+"slash.hint" = "输入字母筛选 · Enter 插入 · 删除 / 取消";
+"slash.text" = "正文";
+"slash.heading1" = "一级标题";
+"slash.heading2" = "二级标题";
+"slash.heading3" = "三级标题";
+"slash.bullet" = "无序列表";
+"slash.number" = "有序列表";
+"slash.task" = "任务列表";
+"slash.quote" = "引用";
+"slash.code" = "代码块";
+"slash.table" = "表格";
+"slash.divider" = "分割线";
+"slash.formula" = "公式";
+"slash.link" = "链接";
 
 "size.default" = "默认";
 "size.extra_large" = "特大";

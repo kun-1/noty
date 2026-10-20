@@ -26,6 +26,8 @@ final class DeckModel: ObservableObject {
     @Published var state: DeckState = .rest
     @Published var showAll = false          // "+N more" opened into a scrolling list
     @Published var findQuery: String?       // nil = find bar hidden
+    /// One-shot intent set only by New Note; reopening a note still focuses its body.
+    @Published var titleFocusNoteID: String?
     @Published var revealTick = 0           // bumped to restage the fan animation
 
     /// Owns the NSTextView of the open note so ⌘F can drive it.
@@ -58,9 +60,10 @@ final class DeckModel: ObservableObject {
     /// and nothing else — recomputing the position from a height that changes
     /// mid-resize makes the note jump the instant the drag ends.
     @Published var openedHeight: CGFloat = Settings.noteSize.height
+    @Published var openedTop: CGFloat?
+    @Published var openedTopNoteID: String?
     /// The note's top offset at the moment it opened. Anchored so title edits
     /// and autosaves while typing never make the open note jump or flicker.
-    @Published var openedTop: CGFloat?
 
     func syncPreferences() {
         style = Settings.deckStyle
@@ -94,6 +97,9 @@ final class DeckController: NSObject {
     private var lastPointer = NSEvent.mouseLocation
     private var exitWork: DispatchWorkItem?     // debounced pointer-exit check
     private var shrinkWork: DispatchWorkItem?   // delayed panel shrink after collapse
+    private var pendingStateWork: DispatchWorkItem?
+    private var focusGeneration = 0
+    private var previousApplication: NSRunningApplication?
     private var bag = Set<AnyCancellable>()
 
     weak var manager: DeckManager?
@@ -188,6 +194,9 @@ final class DeckController: NSObject {
     private func setState(_ new: DeckState) {
         let old = model.state
         guard old != new else { return }
+        focusGeneration &+= 1
+        pendingStateWork?.cancel()
+        pendingStateWork = nil
         shrinkWork?.cancel(); shrinkWork = nil
         DeckLog.line("setState \(old) -> \(new)  panel=\(Int(panel.frame.width))x\(Int(panel.frame.height))")
 
@@ -213,11 +222,17 @@ final class DeckController: NSObject {
                 // resize and the state change into one pass, and then animates the
                 // container's width, dragging the whole deck across the screen with
                 // it. Two display frames of delay keeps them in separate passes.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60.0) {
+                let stateGeneration = focusGeneration
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.focusGeneration == stateGeneration else { return }
+                    self.pendingStateWork = nil
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                         self.model.state = new
                     }
                 }
+                pendingStateWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60.0,
+                                               execute: work)
             }
         } else {
             // Let the exit animation play at full size, then shrink the panel.
@@ -249,6 +264,21 @@ final class DeckController: NSObject {
     /// Anything the user does keeps the deck awake.
     func noteActivity() { lastActivity = Date() }
 
+    private var isSavingMarkdown = false
+
+    func prepareForMarkdownSave() {
+        isSavingMarkdown = true
+        // Let AppKit finish the current edit before opening a modal dialog.
+        panel.makeFirstResponder(nil)
+    }
+
+    func finishMarkdownSave() {
+        isSavingMarkdown = false
+        noteActivity()
+        activateEditingPanel()
+        model.bridge.focusText()
+    }
+
     /// A deck left untouched tidies itself away: the fan after a few seconds, an
     /// open note after a minute. Polling the pointer avoids needing mouse-moved
     /// events (and the permissions that can come with watching them globally).
@@ -258,6 +288,7 @@ final class DeckController: NSObject {
         lastPointer = NSEvent.mouseLocation
         idleTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
             guard let self else { return }
+            if self.isSavingMarkdown { self.lastActivity = Date(); return }
             let now = NSEvent.mouseLocation
             // The panel is wider than the deck, so the tracking area cannot tell us
             // the pointer has left the tabs; compare against the strip instead.
@@ -403,31 +434,166 @@ final class DeckController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    func expand(_ id: String) {
+    /// Open the note in the deck. ⌘K, ⌃J/⌃K all land on this — caret at the
+    /// end of the note, scroll view following. The "stay where you were"
+    /// behaviour was tried and abandoned: a caret at location 0 on an
+    /// already-scrolled-to-top view is invisible to the user, and the panel
+    /// being non-activating meant there was no obvious visual feedback that
+    /// the new note had actually loaded.
+    func expand(_ id: String, focusTitle: Bool = false) {
         noteActivity()
+        model.titleFocusNoteID = focusTitle ? id : nil
         // Already floating somewhere on the screen — focus it there instead of
         // opening the same body in two editors.
         if FloatingNote.shared.noteID == id {
-            NSLog("Noty: expand \(id.prefix(6)) routed to floating note")
+            NotyDiag.log("expand \(id.prefix(6)) routed to floating note")
             FloatingNote.shared.focus(); return
+        }
+        if model.state.expandedID == id {
+            if focusTitle { _ = model.bridge.focusTitle(for: id) }
+            else { model.bridge.focusText() }
+            return
         }
         model.openedHeight = Settings.noteSize.height
         model.openedTop = nil
+        model.openedTopNoteID = nil
         manager?.deckDidActivate(self)
         setState(.expanded(id))
-        NSApp.activate()
+        let requestGeneration = focusGeneration
+        Settings.lastOpenedNoteID = id
+        if !NSApp.isActive,
+           let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost != NSRunningApplication.current {
+            previousApplication = frontmost
+        }
+        // Explicitly reactivate Noty and promote the panel before scheduling
+        // editor focus. This is required because the deck is an accessory app
+        // and the SwiftUI editor mounts asynchronously.
+        activateEditingPanel()
+        NotyDiag.log("expand panelKey=\(self.panel.isKeyWindow) appActive=\(NSApp.isActive) target=\(id.prefix(6)) focusTitle=\(focusTitle)")
+        // The SwiftUI pass that builds the text view is asynchronous — by the
+        // time the text view exists, the panel may or may not be the key window,
+        // and vice versa. Poll until both are true; give up after ~1.3 s so a
+        // stuck window does not hang the runloop.
+        scheduleFocusOnKey(for: id, generation: requestGeneration)
+    }
+
+    /// ⌘K has to land the caret at the end of the note without a click. The
+    /// panel becoming key and the text view being built are independent
+    /// async events; this retries until both have happened, then hands focus
+    /// to the editor bridge. 80 frames ≈ 1.3 s covers the slowest SwiftUI
+    /// pass on first launch and is short enough that a stuck window does
+    /// not leave the user waiting.
+    private func scheduleFocusOnKey(for targetID: String,
+                                    generation: Int,
+                                    attempts: Int = 80) {
+        // A newer navigation request owns the editor now. Any delayed poll
+        // belonging to an older request must become a no-op.
+        guard generation == focusGeneration else { return }
+
+        // Re-assert the whole chain on every poll instead of waiting for a
+        // one-shot `makeKey()` call to win the accessory-app timing race.
+        if !panel.isKeyWindow {
+            activateEditingPanel()
+        }
+
+        // A new note's title is a separate native control. It must not wait
+        // for the much heavier Markdown body to finish mounting.
+        if model.state.expandedID == targetID,
+           model.titleFocusNoteID == targetID,
+           model.bridge.focusTitle(for: targetID) {
+            model.titleFocusNoteID = nil
+            return
+        }
+
+        let tv = model.bridge.textView
+        let targetBody = NoteStore.shared.note(id: targetID).map { Tasks.toMarkdown($0.body) }
+        if let tv,
+           model.state.expandedID == targetID,
+           model.bridge.noteID == targetID,
+           tv.string == targetBody,
+           tv.window?.isKeyWindow == true {
+            NotyDiag.log("focus ready after \(80 - attempts) polls target=\(targetID.prefix(6)) tvLen=\(tv.string.utf16.count)")
+            if model.titleFocusNoteID != targetID {
+                model.bridge.focusText()
+                return
+            }
+        }
+        guard attempts > 0 else {
+            NotyDiag.log("focus gave up tv=\(tv == nil ? "nil" : "ok") panelKey=\(self.panel.isKeyWindow)")
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) { [weak self] in
+            self?.scheduleFocusOnKey(for: targetID,
+                                     generation: generation,
+                                     attempts: attempts - 1)
+        }
+    }
+
+    private func activateEditingPanel() {
+        // The running-application API promotes all windows, while NSApp's
+        // activation call brings an accessory app to the foreground.
+        _ = NSRunningApplication.current.activate(options: [.activateAllWindows])
+        NSApp.activate(ignoringOtherApps: true)
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
+        panel.makeKey()
+    }
+
+    // MARK: Quick navigation (⌘K, ⌃J/⌃K)
+
+    /// ⌘K lands on the note the user last had open. If that note is gone
+    /// (archived, deleted), fall back to the most recently modified active
+    /// note. If the store is empty, fall through to `newNote()` so the hotkey
+    /// still does *something* useful the first time the app runs.
+    func openMostRecent() {
+        let active = NoteStore.shared.active
+        if let lastID = Settings.lastOpenedNoteID,
+           let remembered = active.first(where: { $0.id == lastID }) {
+            expand(remembered.id)
+        } else if let first = active.first {
+            expand(first.id)
+        } else {
+            (NSApp.delegate as? AppDelegate)?.newNote()
+        }
+    }
+
+    /// Step to the next or previous note in `NoteStore.active`. The list is
+    /// sorted newest-first, so +1 is "older" and -1 is "newer". Wraps in both
+    /// directions — pausing at the oldest means pressing ↓ does nothing, and
+    /// a notes stack small enough to memorise wants the round trip. Browses
+    /// only: each navigation pass focuses the new note and places the caret at
+    /// the end once its editor has finished mounting.
+    func cycleNote(by delta: Int) {
+        let active = NoteStore.shared.active
+        guard !active.isEmpty else { return }
+        let count = active.count
+        let current = active.firstIndex { $0.id == model.state.expandedID }
+        let idx: Int
+        if let current {
+            // Two modulos handle negative deltas correctly: Swift's % keeps
+            // the sign of the dividend, so a single (-1) % count returns -1.
+            idx = ((current + delta) % count + count) % count
+        } else if delta > 0 {
+            idx = 0
+        } else {
+            idx = count - 1
+        }
+        NotyDiag.log("cycle delta=\(delta) cur=\(current ?? -1) -> idx=\(idx) of \(count) id=\(active[idx].id.prefix(6))")
+        expand(active[idx].id)
     }
 
     /// Closing a note steps back to the deck — the tabs stay where they were.
     /// Only leaving the deck entirely puts it back to sleep.
-    func collapse() {
+    func collapse(reason: String = #function) {
+        NotyDiag.log("collapse reason=\(reason) state=\(self.model.state) event=\(NSApp.currentEvent?.type.rawValue ?? 0)")
         model.openedTop = nil
+        model.openedTopNoteID = nil
         if model.state.expandedID != nil {
             setState(.fan)
-            NSApp.deactivate()
-            // If the pointer is already away from the edge, the deck follows it
-            // shut on the next poll rather than hanging around.
+            returnFocusToPreviousApplication()
+            // The expanded key monitor is removed by setState, so Esc no longer
+            // leaks into the editor after the note has closed.
         } else {
             setState(restingState)
         }
@@ -448,7 +614,9 @@ final class DeckController: NSObject {
         let size = Settings.floatingNoteSize
         let frame = panel.frame
         let onRight = !Settings.deckOnLeftEdge
-        let top = model.openedTop ?? (frame.height - size.height) / 2
+        let top = model.openedTopNoteID == id
+            ? (model.openedTop ?? (frame.height - size.height) / 2)
+            : (frame.height - size.height) / 2
         let origin = NSPoint(x: onRight ? frame.maxX - size.width : frame.minX,
                              y: frame.maxY - top - size.height)
         model.detachingID = id
@@ -465,10 +633,18 @@ final class DeckController: NSObject {
     }
 
     /// Dismiss the whole deck, note and tabs together.
-    func dismiss() {
+    func dismiss(reason: String = #function) {
+        NotyDiag.log("dismiss reason=\(reason) state=\(self.model.state)")
         let wasExpanded = model.state.expandedID != nil
         setState(restingState)
-        if wasExpanded { NSApp.deactivate() }
+        if wasExpanded { returnFocusToPreviousApplication() }
+    }
+
+    private func returnFocusToPreviousApplication() {
+        guard let application = previousApplication,
+              application != NSRunningApplication.current else { return }
+        previousApplication = nil
+        _ = application.activate(options: [.activateAllWindows])
     }
 
     func collapseToRest() { setState(restingState) }
@@ -498,15 +674,27 @@ final class DeckController: NSObject {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self,
+                  !self.isSavingMarkdown,
                   let id = self.model.state.expandedID,
                   self.panel.isKeyWindow else { return event }
             self.noteActivity()
 
-            // Close first: while the find bar is up it takes the key instead.
-            if Settings.scClose.matches(event) {
-                if self.model.findQuery != nil { self.model.findQuery = nil }
-                else { self.collapse() }
+            // Esc closes the card even while a slash picker or find bar is open.
+            let isBareEscape = event.keyCode == 53 && event.modifierFlags.intersection(
+                [.control, .command, .option, .shift]).isEmpty
+            if isBareEscape || Settings.scClose.matches(event) {
+                self.model.findQuery = nil
+                self.collapse()
                 return nil
+            }
+
+            // Control+J/K follow Vim's down/up direction for note navigation.
+            // Bare arrows pass through to NSTextView for movement inside text.
+            let navigationModifiers = event.modifierFlags.intersection(
+                [.control, .command, .option, .shift])
+            if navigationModifiers == .control {
+                if event.keyCode == 38 { self.cycleNote(by: -1); return nil } // ⌃J: newer/up
+                if event.keyCode == 40 { self.cycleNote(by: 1); return nil }  // ⌃K: older/down
             }
             if Settings.scArchiveNote.matches(event) {
                 NoteStore.shared.setArchived(id: id, true); self.collapse(); return nil
@@ -542,10 +730,36 @@ final class DeckController: NSObject {
         guard outsideMonitor == nil else { return }
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.model.state.expandedID != nil,
+            guard let self, let targetID = self.model.state.expandedID,
+                  !self.isSavingMarkdown,
                   !self.openNoteIsPinned else { return }
-            DispatchQueue.main.async { self.dismiss() }
+            let generation = self.focusGeneration
+            let point = NSEvent.mouseLocation
+            // The panel has transparent margins. Only the visible note owns
+            // its clicks; its native title must never count as an outside tap.
+            guard !self.openNoteContains(point) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.focusGeneration == generation,
+                      !self.isSavingMarkdown,
+                      self.model.state.expandedID == targetID,
+                      !self.openNoteIsPinned, !self.openNoteContains(point) else { return }
+                self.dismiss(reason: "outside click")
+            }
         }
+    }
+
+    private func openNoteContains(_ point: NSPoint) -> Bool {
+        guard let id = model.state.expandedID else { return false }
+        // During the opening transition, before SwiftUI publishes its anchor,
+        // conservatively protect the panel until the note geometry is known.
+        guard model.openedTopNoteID == id, let top = model.openedTop else {
+            return panel.frame.contains(point)
+        }
+        let size = model.noteSize
+        let frame = panel.frame
+        let x = model.onLeftEdge ? frame.minX : frame.maxX - size.width
+        return NSRect(x: x, y: frame.maxY - top - size.height,
+                      width: size.width, height: size.height).contains(point)
     }
 
     private func removeOutsideMonitor() {

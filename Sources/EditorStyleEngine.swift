@@ -112,7 +112,9 @@ enum EditorStyleEngine {
                                      .paragraphStyle: paragraphStyle]
 
         guard let storage = textView.textStorage else { return [] }
-        let planned = normalizedStyleRanges(ranges, length: storage.length)
+        let tables = markdownEnabled ? MarkdownTable.parse(storage.mutableString) : []
+        let expanded = MarkdownTableStyling.expandedRanges(ranges, tables: tables, storage: storage)
+        let planned = normalizedStyleRanges(expanded, length: storage.length)
         guard !planned.isEmpty else { return [] }
 
         for range in planned {
@@ -124,6 +126,8 @@ enum EditorStyleEngine {
             storage.removeAttribute(.obliqueness, range: range)
             storage.removeAttribute(.backgroundColor, range: range)
             storage.removeAttribute(.notyHidden, range: range)
+            storage.removeAttribute(.notyTableRow, range: range)
+            storage.removeAttribute(.notyTableRange, range: range)
             // Both belong to links. Styling is line-scoped, so an attribute left
             // behind when the syntax around it is deleted never gets cleaned up
             // by a later pass — the line would stay underlined and clickable.
@@ -140,6 +144,10 @@ enum EditorStyleEngine {
             }
             styleCompletedTasks(storage, fragment, offset: range.location,
                                 ink: ink, isCompletedTask: isCompletedTask)
+            for table in tables where NSIntersectionRange(range, table.range).length > 0 {
+                MarkdownTableStyling.apply(table, to: textView, ink: ink,
+                                           size: size, bodyFont: bodyFont)
+            }
             storage.endEditing()
 
             // Hidden markers require glyph regeneration, but only for the lines
@@ -184,6 +192,22 @@ enum EditorStyleEngine {
     /// leaving `[` out here silently switched links off.
     private static let markdownChars = CharacterSet(charactersIn: "*_`~#>-+[")
 
+    /// Reuse inline styling for table cells, removing only presentation markers
+    /// from the drawing copy. The editor's original Markdown remains untouched.
+    static func renderedInline(_ source: String, ink: NSColor, size: CGFloat,
+                               bodyFont: @escaping FontProvider) -> NSMutableAttributedString {
+        let storage = NSTextStorage(string: source, attributes: [.font: bodyFont(size), .foregroundColor: ink])
+        markdown(storage, source, offset: 0, ink: ink, size: size,
+                 revealing: nil, bodyFont: bodyFont)
+        var hidden: [NSRange] = []
+        storage.enumerateAttribute(.notyHidden, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if value != nil { hidden.append(range) }
+        }
+        let result = NSMutableAttributedString(attributedString: storage)
+        for range in hidden.reversed() { result.deleteCharacters(in: range) }
+        return result
+    }
+
     private static func markdown(_ storage: NSTextStorage, _ fragment: String,
                                  offset: Int, ink: NSColor, size: CGFloat,
                                  revealing activeLine: NSRange?,
@@ -200,16 +224,13 @@ enum EditorStyleEngine {
             NSRange(location: offset + range.location, length: range.length)
         }
 
-        /// Punctuation is hidden unless it intersects the active caret line.
+        /// Punctuation is always hidden. Leaving it dim-but-visible on the
+        /// active caret line is the editor-style behaviour ("see your syntax");
+        /// Noty is a live WYSIWYG, so the rendering has to win everywhere.
         func dim(_ localRange: NSRange) {
             let range = global(localRange)
-            if let activeLine,
-               NSIntersectionRange(range, activeLine).length > 0 || activeLine.location == range.location {
-                storage.addAttribute(.foregroundColor, value: faint, range: range)
-            } else {
-                storage.addAttribute(.notyHidden, value: true, range: range)
-                storage.addAttribute(.foregroundColor, value: faint, range: range)
-            }
+            storage.addAttribute(.notyHidden, value: true, range: range)
+            storage.addAttribute(.foregroundColor, value: faint, range: range)
         }
 
         func each(_ expression: NSRegularExpression,
@@ -298,8 +319,17 @@ enum EditorStyleEngine {
 
     private static func heavier(_ size: CGFloat, bodyFont: FontProvider) -> NSFont {
         let base = bodyFont(size)
-        let boldFont = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
-        return boldFont != base ? boldFont : NSFont.systemFont(ofSize: size, weight: .semibold)
+        // Hand-written faces (Noteworthy, Marker Felt, …) only ship a sibling
+        // Bold family — NSFontManager's trait conversion has no entry for them
+        // and silently returns the same font, so **bold** rendered into them
+        // looks identical to the surrounding text. The face table already
+        // records the bold sibling as the tab font; reach for that first.
+        if !Ink.face.tab.isEmpty, let sibling = NSFont(name: Ink.face.tab, size: base.pointSize) {
+            return sibling
+        }
+        let derived = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+        if derived !== base as NSFont { return derived }
+        return NSFont.systemFont(ofSize: size, weight: .semibold)
     }
 
     private static func clamped(_ range: NSRange, to length: Int) -> NSRange? {

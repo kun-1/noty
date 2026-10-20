@@ -5,7 +5,42 @@ import AppKit
 
 final class EditorBridge: ObservableObject {
     weak var textView: NSTextView?
+    var noteID: String?
+    var titleFocusNoteID: String?
+    weak var titleTextField: NSTextField?
+    private var focusGeneration = 0
     @Published var matchCount = 0
+
+    func cancelPendingBodyFocus() { focusGeneration &+= 1 }
+
+    /// A new card's Markdown view may mount after its lightweight title field.
+    /// Retry the title-to-body handoff only while this note still owns focus.
+    func focusBodyAfterTitle(for id: String) {
+        focusGeneration &+= 1
+        let generation = focusGeneration
+        func attempt(_ remaining: Int) {
+            guard focusGeneration == generation, titleFocusNoteID == id else { return }
+            if noteID == id, let tv = textView, tv.window?.isKeyWindow == true {
+                focusText()
+            } else if remaining > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) {
+                    attempt(remaining - 1)
+                }
+            }
+        }
+        attempt(80)
+    }
+
+    @discardableResult
+    func focusTitle(for id: String) -> Bool {
+        guard titleFocusNoteID == id, let field = titleTextField,
+              let window = field.window, window.isKeyWindow else { return false }
+        focusGeneration &+= 1 // cancel any older delayed body-focus request
+        guard window.makeFirstResponder(field) else { return false }
+        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+        NotyDiag.log("focusTitle target=\(id.prefix(6)) firstResp=\(window.firstResponder?.className ?? "nil")")
+        return window.firstResponder === field || field.currentEditor() === window.firstResponder
+    }
 
     func recount(_ q: String) {
         guard let tv = textView, !q.isEmpty else { matchCount = 0; return }
@@ -44,7 +79,6 @@ final class EditorBridge: ObservableObject {
         guard found.location != NSNotFound else { return }
         tv.setSelectedRange(found)
         tv.scrollRangeToVisible(found)
-        tv.showFindIndicator(for: found)
     }
 
     /// Turn the caret's line into a task, or strip the checkbox back off it.
@@ -54,24 +88,73 @@ final class EditorBridge: ObservableObject {
         let caret = min(tv.selectedRange().location, ns.length)
         let line = ns.lineRange(for: NSRange(location: caret, length: 0))
         let text = ns.substring(with: line)
-
-        if Tasks.isTask(text) {
-            var length = 1
-            if line.length > 1, ns.character(at: line.location + 1) == 32 { length = 2 }
-            let range = NSRange(location: line.location, length: length)
-            guard tv.shouldChangeText(in: range, replacementString: "") else { return }
-            storage.replaceCharacters(in: range, with: "")
-        } else {
-            let range = NSRange(location: line.location, length: 0)
-            guard tv.shouldChangeText(in: range, replacementString: Tasks.openPrefix) else { return }
-            storage.replaceCharacters(in: range, with: Tasks.openPrefix)
+        let taskPrefix = try! NSRegularExpression(pattern: "^([ \\t]*)[-*] +\\[[ xX]\\] +")
+        let full = NSRange(location: 0, length: (text as NSString).length)
+        let match = taskPrefix.firstMatch(in: text, range: full)
+        let indentation = match?.range(at: 1).length ?? 0
+        let prefix = match.map {
+            NSRange(location: line.location + indentation,
+                    length: $0.range.length - indentation)
         }
+        let leadingWhitespace = (text as NSString).range(of: "^[ \\t]*",
+                                                         options: .regularExpression).length
+        let range = prefix ?? NSRange(location: line.location + leadingWhitespace, length: 0)
+        let replacement = prefix == nil ? "- [ ] " : ""
+        guard tv.shouldChangeText(in: range, replacementString: replacement) else { return }
+        storage.replaceCharacters(in: range, with: replacement)
         tv.didChangeText()
     }
 
+    /// Make the text view first responder and place the caret at the end of
+    /// the note. The caret always lands at the end so the scroll view has
+    /// something to follow — a caret at location 0 on a view that is already
+    /// scrolled to the top is invisible, and the user gets no feedback that
+    /// the new note has loaded.
     func focusText() {
-        guard let tv = textView else { return }
-        tv.window?.makeFirstResponder(tv)
+        guard let tv = textView, let window = tv.window else {
+            NotyDiag.log("focusText: no tv or window"); return
+        }
+        focusGeneration &+= 1
+        let generation = focusGeneration
+        window.layoutIfNeeded()
+        Self.placeCaret(in: tv)
+        window.makeFirstResponder(tv)
+        NotyDiag.log("focusText firstResp=\(window.firstResponder?.className ?? "nil") sel=\(tv.selectedRange) len=\(tv.string.utf16.count) visibleOrigin=\(tv.enclosingScrollView?.contentView.bounds.origin ?? .zero)")
+        // SwiftUI's hosting view can re-take first responder in the same
+        // pass that built the text view; re-assert on the next runloop to
+        // win that race, and again a frame later to win the host's pass.
+        DispatchQueue.main.async { [weak self, weak tv] in
+            guard let self, let tv = tv, self.textView === tv,
+                  self.focusGeneration == generation,
+                  let w = tv.window else { return }
+            w.makeFirstResponder(tv)
+            Self.placeCaret(in: tv)
+            NotyDiag.log("focusText async1 firstResp=\(w.firstResponder?.className ?? "nil") sel=\(tv.selectedRange)")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0 / 60.0) { [weak self, weak tv] in
+            guard let self, let tv = tv, self.textView === tv,
+                  self.focusGeneration == generation,
+                  let w = tv.window, w.firstResponder !== tv else { return }
+            w.makeFirstResponder(tv)
+            Self.placeCaret(in: tv)
+            NotyDiag.log("focusText async3 firstResp=\(w.firstResponder?.className ?? "nil") sel=\(tv.selectedRange)")
+        }
+    }
+
+    private static func placeCaret(in tv: NSTextView) {
+        let totalLen = tv.string.utf16.count
+        tv.selectedRange = NSRange(location: totalLen, length: 0)
+        // Reading `layoutManager` on a TextKit 2 view switches it permanently
+        // to TextKit 1. That drops the engine's custom drawing fragments while
+        // its source text remains hidden, leaving blank checkboxes/formulas.
+        if let layout = tv.textLayoutManager {
+            if let document = layout.textContentManager?.documentRange {
+                layout.ensureLayout(for: document)
+            }
+        } else if let lm = tv.layoutManager, let tc = tv.textContainer {
+            lm.ensureLayout(for: tc)
+        }
+        tv.scrollRangeToVisible(tv.selectedRange)
     }
 }
 
@@ -79,6 +162,20 @@ final class EditorBridge: ObservableObject {
 /// hide characters without deleting them: colouring them clear still leaves
 /// their width behind, and the caret still walks through them.
 final class HidingLayoutManager: NSLayoutManager {
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        guard let storage = textStorage else { return }
+        let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        storage.enumerateAttribute(.notyTableRow, in: characters) { value, range, _ in
+            guard let row = value as? MarkdownTableRow else { return }
+            let glyph = self.glyphIndexForCharacter(at: range.location)
+            let fragment = self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            row.draw(in: NSRect(x: origin.x + fragment.minX + (self.textContainers.first?.lineFragmentPadding ?? 5),
+                                y: origin.y + fragment.minY,
+                                width: row.widths.reduce(0, +), height: row.height))
+        }
+    }
+
     override func setGlyphs(_ glyphs: UnsafePointer<CGGlyph>,
                             properties props: UnsafePointer<NSLayoutManager.GlyphProperty>,
                             characterIndexes charIndexes: UnsafePointer<Int>,
@@ -95,6 +192,10 @@ final class HidingLayoutManager: NSLayoutManager {
             let ci = charIndexes[i]
             guard ci < storage.length else { continue }
             if storage.attribute(.notyHidden, at: ci, effectiveRange: nil) != nil {
+                // Keep paragraph terminators as control glyphs. Nulling them
+                // merges every rendered table row into one line fragment.
+                let character = storage.mutableString.character(at: ci)
+                if character == 10 || character == 13 { continue }
                 edited[i] = .null
                 changed = true
             }
@@ -116,14 +217,106 @@ final class HidingLayoutManager: NSLayoutManager {
 /// Text view that treats a leading ☐ / ☑ as a real checkbox: clicking the box
 /// toggles it, Return carries the list on, and finished lines get struck through.
 final class TaskTextView: NSTextView {
+    var editingTable: NSRange?
+    var tablePresentationChanged: (() -> Void)?
+    private var pendingTableResize = false
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = abs(newSize.width - frame.width) > 1
+        super.setFrameSize(newSize)
+        guard changed, !pendingTableResize else { return }
+        pendingTableResize = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingTableResize = false
+            self.tablePresentationChanged?()
+        }
+    }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if revealTable(at: point) { return }
         if toggleBox(at: point) { return }
         // ⌘-click follows a link. A plain click has to keep placing the caret —
         // the note is a thing you edit first and read second.
         if event.modifierFlags.contains(.command), openLink(at: point) { return }
         super.mouseDown(with: event)
+    }
+
+    private func revealTable(at point: NSPoint) -> Bool {
+        guard let storage = textStorage, let layout = layoutManager,
+              let container = textContainer else { return false }
+        layout.ensureLayout(for: container)
+        var hit: NSRange?
+        var table: NSRange?
+        storage.enumerateAttribute(.notyTableRow, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+            guard let row = value as? MarkdownTableRow else { return }
+            let glyph = layout.glyphIndexForCharacter(at: range.location)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let rect = NSRect(x: self.textContainerOrigin.x + line.minX,
+                              y: self.textContainerOrigin.y + line.minY,
+                              width: row.widths.reduce(0, +), height: row.height)
+            guard rect.contains(point) else { return }
+            hit = range
+            table = (storage.attribute(.notyTableRange, at: range.location, effectiveRange: nil) as? NSValue)?.rangeValue
+            stop.pointee = true
+        }
+        guard let hit, let table else { return false }
+        editingTable = table
+        tablePresentationChanged?()
+        window?.makeFirstResponder(self)
+        setSelectedRange(NSRange(location: hit.location, length: 0))
+        scrollRangeToVisible(selectedRange())
+        return true
+    }
+
+    /// Readline-style cursor + edit keys. ⌃P/⌃N provide alternate line
+    /// movement alongside the normal ↑/↓ keys; ⌃B/⌃F do character motion —
+    /// the rest of vim's `$ 0 w b D C` family maps to ⌃E/⌃A/⌥F/⌥B/⌃K/⌃U.
+    /// Marked text (IME) is left to super so composing still works.
+    override func keyDown(with event: NSEvent) {
+        if hasMarkedText() {
+            super.keyDown(with: event); return
+        }
+        if let action = Self.readlineAction(for: event), responds(to: action) {
+            perform(action, with: event); return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// ⌘ is reserved for app-level actions; only ⌃ and ⌥ are remapped here.
+    private static func readlineAction(for event: NSEvent) -> Selector? {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard !mods.contains(.command) else { return nil }
+        let chars = event.charactersIgnoringModifiers ?? ""
+        let ctrl = mods.contains(.control)
+        let opt = mods.contains(.option)
+        if ctrl, !opt {
+            switch chars {
+            case "a": return #selector(NSResponder.moveToBeginningOfLine(_:))
+            case "e": return #selector(NSResponder.moveToEndOfLine(_:))
+            case "b": return #selector(NSResponder.moveBackward(_:))
+            case "f": return #selector(NSResponder.moveForward(_:))
+            case "n": return #selector(NSResponder.moveDown(_:))
+            case "p": return #selector(NSResponder.moveUp(_:))
+            case "d": return #selector(NSResponder.deleteForward(_:))
+            case "h": return #selector(NSResponder.deleteBackward(_:))
+            case "k": return #selector(NSResponder.deleteToEndOfLine(_:))
+            case "u": return #selector(NSResponder.deleteToBeginningOfLine(_:))
+            case "w": return #selector(NSResponder.deleteWordBackward(_:))
+            default: return nil
+            }
+        }
+        if opt, !ctrl {
+            switch chars.lowercased() {
+            case "b": return #selector(NSResponder.moveWordBackward(_:))
+            case "f": return #selector(NSResponder.moveWordForward(_:))
+            case "d": return #selector(NSResponder.deleteWordForward(_:))
+            case "\u{7F}": return #selector(NSResponder.deleteWordBackward(_:))   // ⌥⌫
+            default: return nil
+            }
+        }
+        return nil
     }
 
     /// Returns true when the click landed on a link and opened it.
@@ -198,321 +391,164 @@ final class TaskTextView: NSTextView {
     }
 }
 
-struct NoteTextView: NSViewRepresentable {
+struct NoteTextView: View {
+    @StateObject private var slashMenu = SlashMenuController()
     @Binding var text: String
     let ink: NSColor
     let bridge: EditorBridge
+    var noteID: String?
     var autofocus: Bool
     var fontSize: CGFloat = 13.5
     var markdownEnabled: Bool = Settings.markdownStyling
     var textDirection: NoteTextDirection = .automatic
-    /// Everything that affects how the text is drawn, as one cheap value. The
-    /// alternative — comparing a freshly built NSColor and NSFont — is not
-    /// reliably equal, so a full restyle ran on every re-render.
     var styleToken: String = ""
 
     static func bodyFont(_ size: CGFloat) -> NSFont { Ink.body(size) }
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    private var markdownBinding: Binding<String> {
+        Binding(get: { Tasks.toMarkdown(text) },
+                set: { text = Tasks.fromMarkdown($0) })
+    }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
+    private var engine: NativeTextViewWrapper {
+        var theme = MarkdownEditorTheme.default
+        theme.bodyText = ink
+        theme.strikethroughColor = ink
+        theme.mutedText = ink.withAlphaComponent(0.6)
+        theme.latexLightModeText = ink
+        theme.latexDarkModeText = ink
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.theme = theme
+        configuration.services.latex = NotyLatexRenderer()
+        let rhythm = Settings.noteRhythm
+        configuration.textInsets = TextInsets(horizontal: rhythm.horizontalInset, vertical: rhythm.verticalInset)
+        configuration.paragraph.spacingFactor = rhythm.spacingFactor
+        configuration.paragraph.lineHeightExtraSpacing = rhythm.lineHeightExtraSpacing
+        // Keep list markers near the writing edge in a narrow floating card.
+        // The text insets already leave room for the task checkbox to hang left.
+        configuration.lists.indentPerLevel = 6
+        configuration.lists.extraLineHeight = rhythm.lineHeightExtraSpacing
+        configuration.blockquote.extraLineHeight = max(0, rhythm.lineHeightExtraSpacing - 2)
+        configuration.rawSourceMode = !markdownEnabled
+        configuration.editsTablesInPlace = true
+        return NativeTextViewWrapper(text: markdownBinding,
+                                     configuration: configuration,
+                                     fontName: Self.bodyFont(fontSize).fontName,
+                                     fontSize: Self.bodyFont(fontSize).pointSize,
+                                     documentId: noteID ?? "noty-untitled",
+                                     onInlinePreviewKey: { slashMenu.handle($0) },
+                                     blockCommands: markdownEnabled ? SlashCommands.all : [],
+                                     onBlockCompletion: { slashMenu.receive($0) },
+                                     pendingBlockCompletion: $slashMenu.pending)
+    }
 
-        // An explicit TextKit 1 stack: a plain NSTextView would get TextKit 2,
-        // where NSLayoutManager — and so the glyph hiding — is never consulted.
-        let storage = NSTextStorage()
-        let layout = HidingLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = true
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-
-        let tv = TaskTextView(frame: .zero, textContainer: container)
-        tv.autoresizingMask = [.width]
-        tv.isVerticallyResizable = true
-        tv.isHorizontallyResizable = false
-        tv.textContainer?.widthTracksTextView = true
-        tv.minSize = NSSize(width: 0, height: 0)
-        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                            height: CGFloat.greatestFiniteMagnitude)
-        tv.delegate = context.coordinator
-        tv.isRichText = false
-        tv.allowsUndo = true
-        tv.drawsBackground = false
-        tv.font = Self.bodyFont(fontSize)
-        tv.textColor = ink
-        tv.insertionPointColor = ink
-        tv.textContainerInset = NSSize(width: 15, height: 6)
-        tv.isAutomaticQuoteSubstitutionEnabled = false
-        tv.isAutomaticDashSubstitutionEnabled = false
-        tv.isAutomaticTextReplacementEnabled = false
-        tv.isContinuousSpellCheckingEnabled = true
-        // AppKit paints .link ranges system blue by default, which fights every
-        // paper colour in the deck. Keep the underline and the cursor, and let
-        // the note's own ink through.
-        tv.linkTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue,
-                                 .cursor: NSCursor.pointingHand]
-        tv.string = text
-        scroll.documentView = tv
-        bridge.textView = tv
-        let activeLine = EditorStyleEngine.lineRange(
-            containing: tv.selectedRange().location, in: storage.mutableString)
-        Self.applyStyles(to: tv,
-                         ranges: [NSRange(location: 0, length: storage.length)],
-                         revealing: activeLine,
-                         ink: ink,
-                         size: fontSize,
-                         markdownEnabled: markdownEnabled,
-                         textDirection: textDirection)
-        Self.applyTextDirection(textDirection, to: tv)
-        context.coordinator.attach(to: tv)
-        if autofocus {
-            DispatchQueue.main.async { tv.window?.makeFirstResponder(tv) }
+    var body: some View {
+        engine.background {
+            EditorBridgeProbe(bridge: bridge, noteID: noteID,
+                              autofocus: autofocus, textDirection: textDirection,
+                              slashMenu: slashMenu)
+                .frame(width: 0, height: 0)
         }
-        return scroll
+        .onDisappear { slashMenu.detach() }
+    }
+}
+
+/// Finds the engine-owned NSTextView without wrapping or replacing its native
+/// representable coordinator. This keeps the engine's focus, IME, and undo
+/// lifecycle intact while exposing Noty's existing find/card-focus bridge.
+struct EditorBridgeProbe: NSViewRepresentable {
+    let bridge: EditorBridge
+    let noteID: String?
+    let autofocus: Bool
+    let textDirection: NoteTextDirection
+    var slashMenu: SlashMenuController? = nil
+
+    final class Coordinator {
+        weak var connectedTextView: NSTextView?
+        weak var bridge: EditorBridge?
+        var connectedNoteID: String?
+        var generation = 0
+        weak var slashMenu: SlashMenuController?
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let tv = scroll.documentView as? NSTextView else { return }
-        context.coordinator.parent = self
-        context.coordinator.synchronize(tv)
-        Self.applyTextDirection(textDirection, to: tv)
-        if bridge.textView !== tv { bridge.textView = tv }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.isHidden = true
+        return view
     }
 
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        guard let tv = scroll.documentView as? NSTextView else { return }
-        tv.delegate = nil
-        tv.textStorage?.delegate = nil
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.bridge = bridge
+        coordinator.slashMenu = slashMenu
+        coordinator.generation &+= 1
+        connect(view, coordinator: coordinator, generation: coordinator.generation)
     }
 
+    private func connect(_ view: NSView, coordinator: Coordinator,
+                         generation: Int, attempts: Int = 80) {
+        DispatchQueue.main.async { [weak view, weak bridge] in
+            guard let view, let bridge, coordinator.generation == generation else { return }
+            guard let scroll = Self.findEngineScroll(from: view),
+                  let textView = scroll.nativeTextView else {
+                // The representable's update can precede attachment of the
+                // engine's scroll view. Retry until that same mount completes.
+                guard attempts > 0 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60.0) { [weak view] in
+                    guard let view, coordinator.generation == generation else { return }
+                    connect(view, coordinator: coordinator, generation: generation,
+                            attempts: attempts - 1)
+                }
+                return
+            }
+            let isNewEditor = coordinator.connectedTextView !== textView || coordinator.connectedNoteID != noteID
+            coordinator.connectedTextView = textView
+            coordinator.connectedNoteID = noteID
+            bridge.textView = textView
+            bridge.noteID = noteID
+            slashMenu?.bind(to: textView, documentId: noteID ?? "noty-untitled")
+            NoteTextView.applyTextDirection(textDirection, to: textView)
+            if isNewEditor, autofocus {
+                let end = textView.string.utf16.count
+                textView.setSelectedRange(NSRange(location: end, length: 0))
+                textView.scrollRangeToVisible(textView.selectedRange())
+            }
+        }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.slashMenu?.detach()
+        coordinator.generation &+= 1
+        if let textView = coordinator.connectedTextView,
+           coordinator.bridge?.textView === textView {
+            coordinator.bridge?.textView = nil
+            coordinator.bridge?.noteID = nil
+        }
+        coordinator.connectedTextView = nil
+    }
+
+    private static func findEngineScroll(from view: NSView) -> NSScrollView? {
+        var root = view
+        while let parent = root.superview { root = parent }
+        return firstEngineScroll(in: root)
+    }
+
+    private static func firstEngineScroll(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, scroll.nativeTextView != nil { return scroll }
+        for child in view.subviews {
+            if let found = firstEngineScroll(in: child) { return found }
+        }
+        return nil
+    }
+}
+
+extension NoteTextView {
     static func applyTextDirection(_ direction: NoteTextDirection, to textView: NSTextView) {
-        // Automatic is applied per paragraph by EditorStyleEngine. Assigning
-        // NSTextView.alignment/baseWritingDirection here would rewrite every
-        // paragraph back to AppKit's locale-based `.natural` alignment after
-        // the engine had resolved its first strong character.
         guard direction != .automatic else { return }
         textView.baseWritingDirection = direction.writingDirection
         textView.alignment = direction.alignment
-    }
-
-    @discardableResult
-    private static func applyStyles(to tv: NSTextView,
-                                    ranges: [NSRange],
-                                    revealing activeLine: NSRange?,
-                                    ink: NSColor,
-                                    size: CGFloat,
-                                    markdownEnabled: Bool,
-                                    textDirection: NoteTextDirection) -> [NSRange] {
-        EditorStyleEngine.apply(to: tv,
-                                ranges: ranges,
-                                revealing: activeLine,
-                                ink: ink,
-                                size: size,
-                                markdownEnabled: markdownEnabled,
-                                textDirection: textDirection,
-                                bodyFont: bodyFont,
-                                isCompletedTask: { Tasks.marker(of: $0) == Tasks.done })
-    }
-
-    final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
-        var parent: NoteTextView
-
-        private var edits = EditorEditAccumulator()
-        private var lastLine = NSRange(location: NSNotFound, length: 0)
-        private var isApplyingStyles = false
-        private var needsFullPass = false
-        /// The style token last applied. Comparing one string beats rebuilding
-        /// an NSColor and an NSFont and hoping they compare equal — they do not
-        /// reliably, and every re-render then ran a full restyle.
-        private var appliedStyle: String?
-
-        init(_ p: NoteTextView) { parent = p }
-
-        func attach(to tv: NSTextView) {
-            tv.textStorage?.delegate = self
-            lastLine = activeLine(in: tv)
-            rememberConfiguration()
-        }
-
-        func synchronize(_ tv: NSTextView) {
-            if tv.string != parent.text {
-                // SwiftUI can update around every IME composition event. Never
-                // replace the native string while the input method owns it.
-                guard !tv.hasMarkedText() else {
-                    needsFullPass = true
-                    return
-                }
-                let selection = tv.selectedRange()
-                isApplyingStyles = true
-                tv.string = parent.text
-                edits.clear()
-                tv.setSelectedRange(clamped(selection, to: tv.string.utf16.count))
-                isApplyingStyles = false
-                needsFullPass = true
-            }
-
-            if configurationChanged() { needsFullPass = true }
-            if needsFullPass { applyFullPassIfSafe(to: tv) }
-        }
-
-        func textStorage(_ textStorage: NSTextStorage,
-                         didProcessEditing editedMask: NSTextStorageEditActions,
-                         range editedRange: NSRange,
-                         changeInLength delta: Int) {
-            guard !isApplyingStyles, editedMask.contains(.editedCharacters) else { return }
-            edits.record(editedRange)
-        }
-
-        /// Moving the caret to another line changes which markers are revealed.
-        func textViewDidChangeSelection(_ notification: Notification) {
-            guard !isApplyingStyles,
-                  let tv = notification.object as? NSTextView,
-                  !tv.hasMarkedText() else { return }
-
-            // TextKit can post a selection change while a character edit is
-            // still being finalized. Touching attributes in that intermediate
-            // state can leave the newly generated glyphs absent until a later
-            // edit. Let textDidChange perform the one incremental style pass
-            // after the edit notification has completed.
-            guard !edits.hasPendingEdits else { return }
-
-            let line = activeLine(in: tv)
-            guard parent.markdownEnabled else {
-                lastLine = line
-                return
-            }
-            guard line.location != lastLine.location else { return }
-
-            let previous = lastLine
-            lastLine = line
-            applyIncremental([previous, line], to: tv, invalidateCursors: false)
-        }
-
-        func textDidChange(_ notification: Notification) {
-            guard !isApplyingStyles,
-                  let tv = notification.object as? NSTextView else { return }
-            parent.text = tv.string
-
-            // Binding updates are safe during composition; attributes, layout,
-            // cursor rectangles, and selection writes are deliberately deferred.
-            guard !tv.hasMarkedText() else { return }
-
-            if needsFullPass {
-                applyFullPassIfSafe(to: tv)
-                return
-            }
-            let dirty = consumeEdits(in: tv)
-            if !dirty.isEmpty {
-                applyIncremental(dirty, to: tv, invalidateCursors: true)
-            } else {
-                lastLine = activeLine(in: tv)
-            }
-        }
-
-        private func consumeEdits(in tv: NSTextView) -> [NSRange] {
-            guard let storage = tv.textStorage else { return [] }
-            return edits.consume(in: storage.mutableString, hasMarkedText: tv.hasMarkedText())
-        }
-
-        private func applyIncremental(_ ranges: [NSRange], to tv: NSTextView,
-                                      invalidateCursors: Bool) {
-            guard !tv.hasMarkedText(), !ranges.isEmpty else { return }
-
-            let line = activeLine(in: tv)
-            isApplyingStyles = true
-            NoteTextView.applyStyles(to: tv,
-                                     ranges: ranges,
-                                     revealing: line,
-                                     ink: parent.ink,
-                                     size: parent.fontSize,
-                                     markdownEnabled: parent.markdownEnabled,
-                                     textDirection: parent.textDirection)
-            isApplyingStyles = false
-            lastLine = line
-            if invalidateCursors { tv.window?.invalidateCursorRects(for: tv) }
-        }
-
-        private func applyFullPassIfSafe(to tv: NSTextView) {
-            guard !tv.hasMarkedText(), let storage = tv.textStorage else {
-                needsFullPass = true
-                return
-            }
-
-            let font = NoteTextView.bodyFont(parent.fontSize)
-            let line = activeLine(in: tv)
-            isApplyingStyles = true
-            tv.textColor = parent.ink
-            tv.insertionPointColor = parent.ink
-            tv.font = font
-            NoteTextView.applyStyles(to: tv,
-                                     ranges: [NSRange(location: 0, length: storage.length)],
-                                     revealing: line,
-                                     ink: parent.ink,
-                                     size: parent.fontSize,
-                                     markdownEnabled: parent.markdownEnabled,
-                                     textDirection: parent.textDirection)
-            isApplyingStyles = false
-
-            edits.clear()
-            lastLine = line
-            needsFullPass = false
-            rememberConfiguration()
-            tv.window?.invalidateCursorRects(for: tv)
-        }
-
-        private func activeLine(in tv: NSTextView) -> NSRange {
-            guard let storage = tv.textStorage else {
-                return NSRange(location: 0, length: 0)
-            }
-            return EditorStyleEngine.lineRange(containing: tv.selectedRange().location,
-                                               in: storage.mutableString)
-        }
-
-        private func configurationChanged() -> Bool {
-            appliedStyle != configurationToken
-        }
-
-        private func rememberConfiguration() {
-            appliedStyle = configurationToken
-        }
-
-        private var configurationToken: String {
-            "\(parent.styleToken)|\(parent.textDirection.rawValue)"
-        }
-
-        private func clamped(_ selection: NSRange, to length: Int) -> NSRange {
-            let location = min(selection.location == NSNotFound ? length : selection.location, length)
-            return NSRange(location: location,
-                           length: min(selection.length, length - location))
-        }
-
-        /// Return on a task line starts the next task; on an empty one, ends the list.
-        func textView(_ tv: NSTextView, shouldChangeTextIn range: NSRange,
-                      replacementString replacement: String?) -> Bool {
-            guard replacement == "\n" else { return true }
-            let ns = tv.string as NSString
-            guard range.location <= ns.length else { return true }
-            let line = ns.lineRange(for: NSRange(location: range.location, length: 0))
-            let text = ns.substring(with: line)
-            guard Tasks.isTask(text) else { return true }
-
-            if Tasks.stripped(text.trimmingCharacters(in: .newlines)).isEmpty {
-                let clear = NSRange(location: line.location,
-                                    length: min(line.length, ns.length - line.location))
-                if tv.shouldChangeText(in: clear, replacementString: "") {
-                    tv.textStorage?.replaceCharacters(in: clear, with: "")
-                    tv.didChangeText()
-                }
-                return false
-            }
-            tv.insertText("\n" + Tasks.openPrefix, replacementRange: range)
-            return false
-        }
     }
 }
 
@@ -574,9 +610,9 @@ struct NoteEditorView: View {
     @State private var saveWork: DispatchWorkItem?
     @State private var titleSaveWork: DispatchWorkItem?
     @State private var savedAt: Date?
+    @State private var markdownSavedURL: URL?
     @State private var detaching = false
     @FocusState private var findFocused: Bool
-    @FocusState private var titleFocused: Bool
 
     private var pal: NoteColor { note.palette }
 
@@ -588,8 +624,7 @@ struct NoteEditorView: View {
         .frame(width: deck.noteSize.width, height: deck.noteSize.height)
         .background(
             noteShape
-                .fill(LinearGradient(colors: [pal.paper, pal.paper.opacity(0.88)],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(pal.paper)
                 .shadow(color: .black.opacity(0.34), radius: 28, x: onRight ? -12 : 12, y: 12)
         )
         .clipShape(noteShape)
@@ -599,12 +634,14 @@ struct NoteEditorView: View {
             title = note.title
             savedAt = note.modified
         }
-        .onChange(of: text) { _, v in scheduleSave(v) }
-        .onChange(of: title) { _, v in scheduleTitleSave(v) }
+        .onChange(of: text) { _, v in markdownSavedURL = nil; scheduleSave(v) }
+        .onChange(of: title) { _, v in markdownSavedURL = nil; scheduleTitleSave(v) }
         .onChange(of: deck.findQuery) { _, q in
             if q != nil { findFocused = true } else { deck.bridge.focusText() }
         }
-        .onDisappear { flush() }
+        .onDisappear {
+            flush()
+        }
     }
 
     /// Rounded where it leaves the deck, square where it meets the screen edge.
@@ -617,7 +654,8 @@ struct NoteEditorView: View {
             header
             if deck.findQuery != nil { findBar }
             NoteTextView(text: $text, ink: NSColor(pal.ink),
-                         bridge: deck.bridge, autofocus: true,
+                         bridge: deck.bridge, noteID: note.id,
+                         autofocus: deck.titleFocusNoteID != note.id,
                          fontSize: deck.fontSize,
                          markdownEnabled: deck.markdown,
                          textDirection: note.textDirection,
@@ -633,7 +671,7 @@ struct NoteEditorView: View {
     /// own and the label clipped into it, or the background bleeds across the note.
     private var gutter: some View {
         Rectangle()
-            .fill(pal.dash.opacity(0.20))
+            .fill(pal.tab)
             .frame(width: DeckGeom.gutterWidth)
             .overlay {
                 Text(note.displayTitle.uppercased())
@@ -646,6 +684,7 @@ struct NoteEditorView: View {
                     .rotationEffect(.degrees(onRight ? 90 : -90))
             }
             .clipped()
+            .contextMenu { NoteColorMenu(note: note) }
             .overlay(alignment: onRight ? .trailing : .leading) {
                 EdgeLine()
                     .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
@@ -677,28 +716,11 @@ struct NoteEditorView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            // No `prompt:` — a plain-style field draws its placeholder in the
-            // system secondary label colour and ignores every modifier put on
-            // it, which reads as white on the paper in dark mode. A derived
-            // title always shows *as* the placeholder, so it has to be our own
-            // Text, which styles like anything else.
-            ZStack(alignment: .leading) {
-                if title.isEmpty {
-                    Text(note.hasCustomTitle ? L10n.text("note.title_prompt") : (Note.derivedTitle(from: text).isEmpty ? L10n.text("note.untitled") : Note.derivedTitle(from: text)))
-                        .foregroundStyle(pal.ink.opacity(titleFocused ? 0.35 : 0.92))
-                        .lineLimit(1)
-                        .allowsHitTesting(false)
-                }
-                TextField("", text: $title)
-                    .textFieldStyle(.plain)
-                    .foregroundStyle(pal.ink.opacity(0.92))
-                    .focused($titleFocused)
-            }
-            .font(.system(size: 12.5, weight: .semibold))
-            .tint(pal.ink)
-            .onSubmit {
+            // Draw the independent title placeholder with the paper's ink so
+            // it remains legible in dark mode too.
+            NoteTitleField(text: $title, bridge: deck.bridge, noteID: note.id,
+                           fontSize: 12.5, ink: NSColor(pal.ink)) {
                 flushTitle()
-                deck.bridge.focusText()
             }
             .contextMenu {
                 if note.hasCustomTitle {
@@ -725,29 +747,6 @@ struct NoteEditorView: View {
             .foregroundStyle(pal.ink.opacity(note.pinned ? 0.85 : 0.4))
             .help(note.pinned ? L10n.text("help.unpin") : L10n.text("help.pin"))
 
-            NoteTextDirectionMenu(direction: note.textDirection,
-                                  foreground: pal.ink.opacity(0.5)) {
-                NoteStore.shared.setTextDirection(id: note.id, direction: $0)
-            }
-
-            Button { deck.bridge.toggleTaskLine() } label: {
-                Image(systemName: "checklist")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(pal.ink.opacity(0.5))
-            .help(L10n.text("help.task"))
-            Button { deck.findQuery = deck.findQuery == nil ? "" : nil } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(pal.ink.opacity(0.5))
-            .help(L10n.text("help.find"))
         }
         .padding(.horizontal, 14)
         .frame(height: 32)
@@ -777,28 +776,41 @@ struct NoteEditorView: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 28)
-        .background(pal.dash.opacity(0.12))
+        .background(pal.ink.opacity(0.04))
     }
 
     private var footer: some View {
         HStack(spacing: 7) {
-            ForEach(Array(NoteColor.all.enumerated()), id: \.offset) { idx, c in
-                Button { NoteStore.shared.setColor(id: note.id, color: idx) } label: {
+            ForEach(NoteColor.choices, id: \.markerID) { color in
+                Button {
+                    NoteStore.shared.setColor(id: note.id, color: color.markerID)
+                } label: {
                     Circle()
-                        .fill(c.dash)
+                        .fill(color.dash)
                         .frame(width: 11, height: 11)
                         .overlay(
-                            Circle().strokeBorder(pal.ink.opacity(0.55),
-                                                  lineWidth: idx == note.color ? 1.5 : 0)
+                            Circle().strokeBorder(pal.ink.opacity(0.65),
+                                lineWidth: color.markerID == pal.markerID ? 1.5 : 0)
                                 .padding(-2.5)
                         )
                         .padding(2)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help(c.localizedName)
+                .help(color.localizedName)
             }
             Spacer(minLength: 8)
+            footerButton(L10n.text(markdownSavedURL == nil ? "action.save_markdown" : "action.markdown_saved")) {
+                // Finish native editing before exporting the current draft.
+                controller.prepareForMarkdownSave()
+                defer { controller.finishMarkdownSave() }
+                flush()
+                var snapshot = note
+                snapshot.title = title
+                snapshot.body = text
+                if let url = Transfer.saveMarkdown(snapshot) { markdownSavedURL = url }
+            }
+            .help(markdownSavedURL?.path ?? L10n.text("help.save_markdown"))
             footerButton(L10n.text("action.archive")) {
                 NoteStore.shared.setArchived(id: note.id, true)
                 controller.collapse()
@@ -807,10 +819,11 @@ struct NoteEditorView: View {
                 NoteStore.shared.delete(id: note.id)
                 controller.collapse()
             }
-            footerButton(L10n.text("action.close")) { controller.collapse() }
         }
         .padding(.horizontal, 14)
         .frame(height: 34)
+        .contentShape(Rectangle())
+        .contextMenu { NoteColorMenu(note: note) }
     }
 
     private func footerButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -832,6 +845,12 @@ struct NoteEditorView: View {
     // MARK: Autosave — 250 ms after typing stops
 
     private func scheduleSave(_ value: String) {
+        let document = Note.splitDocumentTitle(title: title, body: value)
+        if document.body != value {
+            title = document.title
+            text = document.body
+            return
+        }
         saveWork?.cancel()
         let work = DispatchWorkItem {
             NoteStore.shared.updateBody(id: note.id, body: value)

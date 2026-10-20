@@ -11,6 +11,9 @@ APP_SOURCES=()
 for SOURCE_FILE in "$ROOT"/Sources/*.swift; do
     [ "$(basename "$SOURCE_FILE")" = "Main.swift" ] || APP_SOURCES+=("$SOURCE_FILE")
 done
+while IFS= read -r -d '' SOURCE_FILE; do
+    APP_SOURCES+=("$SOURCE_FILE")
+done < <(find "$ROOT/Vendor/SwiftMarkdownEngine/Sources/MarkdownEngine" -name '*.swift' -print0 | sort -z)
 
 # Tests only ever run on the machine that built them, so one native slice is
 # enough — a universal test binary doubles the compile for a slice nobody runs.

@@ -20,7 +20,7 @@ final class NoteStore: ObservableObject {
 
     private init() {
         notes = store.load()
-        migrateDerivedTitles()
+        migrateIndependentTitles()
         if notes.isEmpty { seedWelcomeNote() }
     }
 
@@ -31,19 +31,32 @@ final class NoteStore: ObservableObject {
 
     func note(id: String) -> Note? { notes.first { $0.id == id } }
 
-    /// Before titles became independent, every body edit wrote the derived
-    /// title into the row, so existing databases hold a stored copy of it in
-    /// every note. Under the new rule a non-empty title is a custom one — which
-    /// would freeze every pre-existing note's tab at whatever its first line
-    /// said on upgrade day. A stored title that still equals the derivation is
-    /// not a choice anyone made; clear it once so those notes keep renaming
-    /// themselves.
-    private func migrateDerivedTitles() {
-        for i in notes.indices where !notes[i].title.isEmpty
-            && notes[i].title == Note.derivedTitle(from: notes[i].body) {
-            notes[i].title = ""
-            store.upsert(notes[i])
+    private func migrateIndependentTitles() {
+        let key = "independentTitlesV1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        var converted = notes
+        for i in converted.indices { converted[i].separateLegacyTitle() }
+        guard converted != notes else {
+            UserDefaults.standard.set(true, forKey: key)
+            return
         }
+        // The backup uses the existing encrypted database format and includes
+        // archived notes. If it cannot be written, leave the live data alone.
+        do {
+            let directory = Paths.support.appendingPathComponent("Backups", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try store.backup(to: directory.appendingPathComponent("before-independent-titles-\(UUID().uuidString).db"))
+        } catch {
+            NSLog("Noty: title migration skipped: \(error.localizedDescription)")
+            return
+        }
+        let changed = zip(notes, converted).compactMap { old, new in old != new ? new : nil }
+        guard store.upsertAtomically(changed) else {
+            NSLog("Noty: title migration rolled back")
+            return
+        }
+        notes = converted
+        UserDefaults.standard.set(true, forKey: key)
     }
 
     // MARK: Mutations
@@ -52,9 +65,14 @@ final class NoteStore: ObservableObject {
     func create(body: String = "", title: String = "", color: Int? = nil) -> Note {
         var n = Note()
         n.order = (active.map(\.order).min() ?? 0) - 1   // newest sits at the top of the deck
-        n.color = color ?? (notes.count % NoteColor.all.count)
+        if let color { n.color = color }
         n.body = body
         n.title = title
+        // Imported full Markdown documents commonly begin with their title.
+        // Plain text entered into a new blank card remains body text.
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("# ") {
+            n.separateLegacyTitle()
+        }
         notes.append(n)
         store.upsert(n)
         return n
@@ -84,7 +102,7 @@ final class NoteStore: ObservableObject {
 
     func cycleColor(id: String) {
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
-        notes[i].color = (notes[i].color + 1) % NoteColor.all.count
+        notes[i].color = NoteColor.nextIndex(after: notes[i].color)
         notes[i].modified = Date()
         store.upsert(notes[i])
     }
@@ -171,6 +189,7 @@ final class NoteStore: ObservableObject {
         var added = 0
         var base = (notes.map(\.order).min() ?? 0) - 1
         for var n in incoming {
+            n.separateLegacyTitle()
             if notes.contains(where: { $0.id == n.id }) { n.id = UUID().uuidString }
             n.order = base
             base -= 1
@@ -182,6 +201,6 @@ final class NoteStore: ObservableObject {
     }
 
     private func seedWelcomeNote() {
-        create(body: L10n.text("welcome.note_body"), color: 0)
+        create(body: L10n.text("welcome.note_body"))
     }
 }

@@ -124,7 +124,29 @@ enum Settings {
         set { d.set(newValue, forKey: "noteFontName") }
     }
 
+    /// Missing or unknown values preserve the original note layout. Selecting
+    /// a rhythm never writes noteFontName or noteFontSize.
+    static var noteRhythm: NoteRhythm {
+        get { NoteRhythm(rawValue: d.string(forKey: "noteRhythm") ?? "") ?? .standard }
+        set { d.set(newValue.rawValue, forKey: "noteRhythm") }
+    }
+
     // MARK: Shortcuts
+
+    /// The last folder explicitly selected for a single-note Markdown copy.
+    static var markdownSaveDirectory: URL? {
+        get {
+            guard let path = d.string(forKey: "markdownSaveDirectory") else { return nil }
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        set {
+            if let newValue { d.set(newValue.path, forKey: "markdownSaveDirectory") }
+            else { d.removeObject(forKey: "markdownSaveDirectory") }
+        }
+    }
 
     private static func shortcut(_ key: String, default def: Shortcut) -> Shortcut {
         guard let data = d.data(forKey: key),
@@ -139,6 +161,10 @@ enum Settings {
     static var scNewNote: Shortcut {
         get { shortcut("scNewNote", default: Shortcut(keyCode: 45, modifiers: 2048 | 256)) }
         set { setShortcut("scNewNote", newValue) }
+    }
+    static var scBrowse: Shortcut {
+        get { shortcut("scBrowse", default: Shortcut(keyCode: 40, modifiers: 256)) }   // ⌘K
+        set { setShortcut("scBrowse", newValue) }
     }
     static var scAllNotes: Shortcut {
         get { shortcut("scAllNotes", default: Shortcut(keyCode: 0, modifiers: 2048 | 256)) }
@@ -272,6 +298,15 @@ enum Settings {
     static var markdownStyling: Bool {
         get { d.object(forKey: "markdownStyling") as? Bool ?? true }
         set { d.set(newValue, forKey: "markdownStyling") }
+    }
+
+    /// The note the deck last expanded. ⌘K reopens this one instead of the
+    /// most recently modified active note, so closing a note and re-opening
+    /// via the hotkey returns you to where you were — not a different note
+    /// the deck would have picked because it was edited later.
+    static var lastOpenedNoteID: String? {
+        get { d.string(forKey: "lastOpenedNoteID") }
+        set { d.set(newValue, forKey: "lastOpenedNoteID") }
     }
 
     /// How long the deck may sit untouched before it tidies itself away.

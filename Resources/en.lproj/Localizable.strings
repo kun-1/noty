@@ -1,6 +1,11 @@
 "about.body" = "Sticky notes docked to the edge of your screen.\n\n⌥⌘N  new note      ⌥⌘A  all notes      ⌥⌘L  archive\nIn a note — Esc closes, ⌘F finds, ⌘. cycles colour, ⌘⌫ deletes.\n\nNotes are stored locally in an SQLite database; bodies are encrypted with AES-GCM. Your notes never leave this Mac — the only network request the app makes is the update check, which you can switch off.";
 
 "action.archive" = "Archive";
+"action.save_markdown" = "Save";
+"action.markdown_saved" = "Saved";
+"help.save_markdown" = "Save this note as a Markdown (.md) file…";
+"export.save_markdown_title" = "Save Markdown";
+"export.save_markdown_message" = "Save a copy of this note in your course folder or another location.";
 "action.close" = "Close";
 "action.cycle_colour" = "Cycle colour";
 "action.delete" = "Delete";
@@ -21,6 +26,11 @@
 "color.mint" = "Mint";
 "color.sand" = "Sand";
 "color.slate" = "Slate";
+"action.marker_colour" = "Note colour";
+"marker.neutral" = "Warm white";
+"marker.blue" = "Blue grey";
+"marker.sage" = "Sage";
+"marker.ochre" = "Soft ochre";
 
 "date.just_now" = "just now";
 
@@ -94,6 +104,8 @@
 "menu.all_notes" = "All Notes";
 "menu.archive" = "Archive";
 "menu.bigger_text" = "Bigger Text";
+"menu.browse_cards" = "Browse Cards";
+"menu.open_recent" = "Open Recent";
 "menu.check_automatically" = "Check automatically";
 "menu.check_for_updates" = "Check for Updates…";
 "menu.copy" = "Copy";
@@ -127,7 +139,7 @@
 "note.not_saved" = "Not saved";
 "note.saved" = "Saved · %@";
 "note.title_prompt" = "Title";
-"note.title_reset" = "Reset to Auto Title";
+"note.title_reset" = "Clear Title";
 "note.untitled" = "New note";
 "notes.count" = "%ld notes";
 "notes.more" = "%ld more notes";
@@ -155,7 +167,14 @@
 
 "settings.notes.caption" = "Type and formatting inside a note.";
 "settings.notes.font" = "Font";
+"settings.notes.font_preview_sample" = "记录今天的想法\nEnglish notes\n0123456789";
+"settings.notes.font_preview_help" = "Each installed font is shown at the same reference size. The larger preview uses your selected text size. macOS supplies fallback glyphs when a font has no Chinese characters.";
 "settings.notes.font_size_value" = "%.1f pt";
+"settings.notes.preview" = "Typography preview";
+"settings.notes.preview_body" = "记录今天的想法，用熟悉的文字写下细节，让长句自然换行，看看阅读是否轻松。\nEnglish notes, clear and simple. 0123456789\n下一段：留一点空间，继续记录。";
+"settings.notes.rhythm" = "Layout";
+"settings.notes.rhythm_sample" = "中文 Aa\n0123456789\nNext 段落";
+"settings.notes.rhythm_help" = "Layout changes line spacing, paragraph spacing and padding. Your font and text size stay the same.";
 "settings.notes.markdown" = "Style Markdown as you type";
 "settings.notes.markdown_help" = "**bold**, *italic*, `code`, ~~struck~~, # headings, > quotes and [links](url), which ⌘-click opens. The text stays plain — only its appearance changes.";
 "settings.notes.note_size" = "Note size";
@@ -185,6 +204,29 @@
 "shortcut.press_keys" = "Press keys…";
 "shortcut.quick_capture" = "Quick capture";
 "shortcut.toggle_task" = "Toggle task";
+
+"rhythm.standard" = "Standard";
+"rhythm.standard.description" = "The original note spacing, balanced for everyday writing.";
+"rhythm.airy" = "Airy";
+"rhythm.airy.description" = "More space between lines and paragraphs, with a little extra padding.";
+"rhythm.compact" = "Compact";
+"rhythm.compact.description" = "Closer lines and paragraphs, with room for task checkboxes.";
+
+"slash.title" = "Insert block";
+"slash.hint" = "Type to filter · Enter Insert · Delete / to cancel";
+"slash.text" = "Text";
+"slash.heading1" = "Heading 1";
+"slash.heading2" = "Heading 2";
+"slash.heading3" = "Heading 3";
+"slash.bullet" = "Bulleted list";
+"slash.number" = "Numbered list";
+"slash.task" = "Task list";
+"slash.quote" = "Quote";
+"slash.code" = "Code block";
+"slash.table" = "Table";
+"slash.divider" = "Divider";
+"slash.formula" = "Formula";
+"slash.link" = "Link";
 
 "size.default" = "Default";
 "size.extra_large" = "Extra Large";

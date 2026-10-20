@@ -25,6 +25,15 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mkdir -p "$BIN_DIR"
 trap 'rm -rf "$BIN_DIR"' EXIT
 
+ENGINE_SOURCES=()
+while IFS= read -r -d '' SOURCE_FILE; do
+    ENGINE_SOURCES+=("$SOURCE_FILE")
+done < <(find "$ROOT/Vendor/SwiftMarkdownEngine/Sources/MarkdownEngine" -name '*.swift' -print0 | sort -z)
+if [ "${#ENGINE_SOURCES[@]}" -eq 0 ]; then
+    echo "✗ SwiftMarkdownEngine sources are missing" >&2
+    exit 1
+fi
+
 # Sparkle is optional: with the framework present the app gets an updater,
 # without it Updater.swift compiles to a stub that says so.
 SPARKLE_FLAGS=()
@@ -39,11 +48,9 @@ else
 fi
 
 echo "→ compiling ($MODE) $MARKETING_VERSION ($BUILD_NUMBER)"
-# Releases ship one DMG per architecture — a universal binary cost a third of
-# the download for a slice each Mac ignores. BUILD_ARCHS picks the slice(s);
-# the default keeps local release builds universal, which is convenient for
-# testing both, and debug builds stay native-only for speed.
-ARCHES=(${BUILD_ARCHS:-arm64 x86_64})
+# Local development serves this Mac. Build its architecture by default for
+# Release as well as Debug; additional slices require an explicit override.
+ARCHES=(${BUILD_ARCHS:-$(uname -m)})
 [ "$MODE" = "debug" ] && ARCHES=("$(uname -m)")
 for ARCH in "${ARCHES[@]}"; do
     echo "→ compiling $ARCH"
@@ -52,6 +59,7 @@ for ARCH in "${ARCHES[@]}"; do
         -sdk "$SDK" \
         "${SPARKLE_FLAGS[@]+"${SPARKLE_FLAGS[@]}"}" \
         "$ROOT"/Sources/*.swift \
+        "${ENGINE_SOURCES[@]}" \
         -o "$BIN_DIR/Noty-$ARCH"
 done
 if [ "${#ARCHES[@]}" -gt 1 ]; then
@@ -78,6 +86,7 @@ for LOCALIZATION in "$ROOT"/Resources/*.lproj; do
 done
 # Sparkle is MIT; redistributing its framework means shipping its notice too.
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE.txt"
+[ -f "$ROOT/Vendor/SwiftMarkdownEngine/LICENSE" ] && cp "$ROOT/Vendor/SwiftMarkdownEngine/LICENSE" "$APP/Contents/Resources/SwiftMarkdownEngine-LICENSE.txt"
 [ -f "$ROOT/licenses/THIRD-PARTY.txt" ] && cp "$ROOT/licenses/THIRD-PARTY.txt" "$APP/Contents/Resources/"
 
 printf 'APPL????' > "$APP/Contents/PkgInfo"

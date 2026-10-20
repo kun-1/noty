@@ -1,5 +1,11 @@
-Noty ships one third-party component. Its licence is reproduced in full
-below, as that licence requires of anyone redistributing it.
+Noty incorporates SwiftMarkdownEngine (Apache-2.0):
+https://github.com/nodes-app/swift-markdown-engine
+Its full license and vendoring notes are retained in
+Vendor/SwiftMarkdownEngine/LICENSE and Vendor/SwiftMarkdownEngine/UPSTREAM.md.
+The app bundle includes its license as SwiftMarkdownEngine-LICENSE.txt.
+
+Sparkle is an optional third-party component. When bundled, its license
+and the notices for its internal components below apply.
 
 ================================================================
 Sparkle 2.9.6 — https://github.com/sparkle-project/Sparkle

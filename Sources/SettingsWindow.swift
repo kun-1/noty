@@ -121,8 +121,27 @@ final class SettingsModel: ObservableObject {
     }
     @Published var updateStatus: String = ""
 
-    @Published var fontName: String     { didSet { Settings.noteFontName = fontName; apply() } }
-    @Published var fontSize: Double     { didSet { Settings.noteFontSize = fontSize; apply() } }
+    @Published var fontName: String {
+        didSet {
+            guard !loading, !syncing, fontName != oldValue else { return }
+            Settings.noteFontName = fontName
+            apply()
+        }
+    }
+    @Published var fontSize: Double {
+        didSet {
+            guard !loading, !syncing, fontSize != oldValue else { return }
+            Settings.noteFontSize = fontSize
+            apply()
+        }
+    }
+    @Published var noteRhythm: NoteRhythm {
+        didSet {
+            guard !loading, !syncing, noteRhythm != oldValue else { return }
+            Settings.noteRhythm = noteRhythm
+            apply()
+        }
+    }
     @Published var markdown: Bool       { didSet { Settings.markdownStyling = markdown; apply() } }
     @Published var noteSizeIndex: Int   { didSet { Settings.noteSizeIndex = noteSizeIndex; apply() } }
     @Published var openOnHover: Bool    { didSet { Settings.openOnHover = openOnHover; apply() } }
@@ -163,6 +182,7 @@ final class SettingsModel: ObservableObject {
         autoUpdate = Updater.available && Updater.shared.automaticallyChecks
         fontName = Settings.noteFontName
         fontSize = Settings.noteFontSize
+        noteRhythm = Settings.noteRhythm
         markdown = Settings.markdownStyling
         noteSizeIndex = Settings.noteSizeIndex
         openOnHover = Settings.openOnHover
@@ -198,11 +218,14 @@ final class SettingsModel: ObservableObject {
         appLanguage = Settings.appLanguage
         displayTarget = Settings.displayTarget
         tabPreview = Settings.tabPreview
+        fontName = Settings.noteFontName
+        fontSize = Settings.noteFontSize
+        noteRhythm = Settings.noteRhythm
         syncing = false
     }
 
     private func apply() {
-        guard !loading else { return }
+        guard !loading, !syncing else { return }
         (NSApp.delegate as? AppDelegate)?.refreshDecks()
     }
 
@@ -256,6 +279,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        model.syncFromDefaults()
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
                              styleMask: [.titled, .closable],
@@ -433,11 +457,6 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var notesTab: some View {
-        row(L10n.text("settings.notes.font")) {
-            Picker("", selection: $model.fontName) {
-                ForEach(Ink.faces, id: \.body) { Text($0.localizedName).tag($0.body) }
-            }.labelsHidden().frame(width: 200)
-        }
         row(L10n.text("settings.notes.note_size")) {
             Picker("", selection: $model.noteSizeIndex) {
                 ForEach(Array(Settings.noteSizes.enumerated()), id: \.offset) { i, s in
@@ -456,6 +475,40 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
             }
         }
+        subhead(L10n.text("settings.notes.rhythm"))
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(NoteRhythm.allCases) { rhythm in
+                rhythmCard(rhythm)
+            }
+        }
+        Text(model.noteRhythm.localizedDescription)
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        subhead(L10n.text("settings.notes.preview"))
+        NoteTypographyPreview(text: L10n.text("settings.notes.preview_body"),
+                              font: Ink.body(CGFloat(model.fontSize), fontName: model.fontName),
+                              rhythm: model.noteRhythm)
+            .padding(.horizontal, model.noteRhythm.horizontalInset)
+            .padding(.vertical, model.noteRhythm.verticalInset)
+            .frame(maxWidth: 380, alignment: .leading)
+            .background(Color(nsColor: .textBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+        Text(L10n.text("settings.notes.rhythm_help"))
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+        subhead(L10n.text("settings.notes.font"))
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            ForEach(Ink.faces, id: \.body) { face in
+                fontCard(face)
+            }
+        }
+        Text(L10n.text("settings.notes.font_preview_help"))
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         VStack(alignment: .leading, spacing: 3) {
             Toggle(L10n.text("settings.notes.markdown"), isOn: $model.markdown)
             Text(L10n.text("settings.notes.markdown_help"))
@@ -463,6 +516,74 @@ struct SettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 0)
+    }
+
+    private func fontCard(_ face: NoteFace) -> some View {
+        let selected = model.fontName == face.body
+        return Button {
+            model.fontName = face.body
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                selectionHeading(face.localizedName, selected: selected)
+                Text(L10n.text("settings.notes.font_preview_sample"))
+                    .font(Font(Ink.body(13.5, fontName: face.body)))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .stroke(selected ? Color.accentColor : Color(nsColor: .separatorColor),
+                        lineWidth: selected ? 2 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(face.localizedName)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func rhythmCard(_ rhythm: NoteRhythm) -> some View {
+        let selected = model.noteRhythm == rhythm
+        return Button {
+            model.noteRhythm = rhythm
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                selectionHeading(rhythm.localizedName, selected: selected)
+                    .padding(.horizontal, 10)
+                NoteTypographyPreview(text: L10n.text("settings.notes.rhythm_sample"),
+                                      font: Ink.body(13.5, fontName: model.fontName),
+                                      rhythm: rhythm)
+                    .padding(.horizontal, rhythm.horizontalInset)
+                    .padding(.vertical, rhythm.verticalInset)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.accentColor.opacity(0.08) : Color(nsColor: .textBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .stroke(selected ? Color.accentColor : Color(nsColor: .separatorColor),
+                        lineWidth: selected ? 2 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(rhythm.localizedName)
+        .accessibilityHint(rhythm.localizedDescription)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func selectionHeading(_ title: String, selected: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.primary)
+            Spacer(minLength: 0)
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder
@@ -548,5 +669,51 @@ struct SettingsView: View {
             }
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// A read-only native sample. Paragraph metrics mirror the engine's base body
+/// styling without creating an editor, changing focus, or touching user notes.
+private struct NoteTypographyPreview: NSViewRepresentable {
+    let text: String
+    let font: NSFont
+    let rhythm: NoteRhythm
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: "")
+        field.isSelectable = false
+        field.maximumNumberOfLines = 0
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        field.attributedStringValue = sample
+        field.invalidateIntrinsicContentSize()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField,
+                      context: Context) -> CGSize? {
+        let width = max(1, proposal.width ?? 320)
+        // NSTextField's label cell reserves a small amount of horizontal space.
+        let bounds = sample.boundingRect(with: CGSize(width: max(1, width - 4),
+                                                     height: .greatestFiniteMagnitude),
+                                         options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return CGSize(width: width, height: ceil(bounds.height) + 4)
+    }
+
+    private var sample: NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        let naturalLineHeight = font.ascender - font.descender + font.leading
+        paragraph.minimumLineHeight = ceil(naturalLineHeight) + rhythm.lineHeightExtraSpacing
+        paragraph.lineSpacing = 0
+        paragraph.paragraphSpacing = ceil(naturalLineHeight * rhythm.spacingFactor)
+        paragraph.paragraphSpacingBefore = 0
+        paragraph.lineBreakMode = .byWordWrapping
+        return NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraph,
+        ])
     }
 }

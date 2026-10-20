@@ -13,8 +13,12 @@ struct DeckRootView: View {
     private var visible: [Note] {
         deck.showAll ? store.active : Array(store.active.prefix(Settings.fanLimit))
     }
-    private var hiddenCount: Int { max(0, store.active.count - Settings.fanLimit) }
-    private var showsMoreTab: Bool { !deck.showAll && hiddenCount > 0 }
+    private var hiddenCount: Int {
+        max(0, store.active.count - Settings.fanLimit)
+    }
+    private var showsMoreTab: Bool {
+        !deck.showAll && hiddenCount > 0
+    }
     /// An empty deck still draws one tab, so the stack is never zero-height.
     private var itemCount: Int { max(1, visible.count) }
 
@@ -94,7 +98,7 @@ struct DeckRootView: View {
 
     /// Keep the open note level with its own tab, without letting it run off-screen.
     private func editorTop(_ lay: DeckLayout, id: String) -> CGFloat {
-        if let top = deck.openedTop { return top }
+        if deck.openedTopNoteID == id, let top = deck.openedTop { return top }
         let idx = visible.firstIndex { $0.id == id } ?? 0
         let h = deck.openedHeight
         let fTop = fanTop(lay, panelHeight: lay.panelHeight)
@@ -103,7 +107,13 @@ struct DeckRootView: View {
         let ideal = stripCenter - h / 2
         let lowest = max(10, lay.panelHeight - h - 10)
         let resolved = min(max(10, ideal), lowest)
-        DispatchQueue.main.async { deck.openedTop = resolved }
+        DispatchQueue.main.async {
+            // A body pass from the outgoing note may run during a rapid switch.
+            // Never let it overwrite the position cached for the incoming note.
+            guard deck.state.expandedID == id else { return }
+            deck.openedTop = resolved
+            deck.openedTopNoteID = id
+        }
         return resolved
     }
 }
@@ -216,12 +226,25 @@ struct FanColumn: View {
             DispatchQueue.main.async { appeared = true }
         }
         .onChange(of: deck.state) { _, newState in
+            if newState.expandedID != nil {
+                cancelHoverOpen()
+                cancelHoverPreview()
+                previewNoteID = nil
+            }
             if newState == .rest {
                 appeared = false
                 previewNoteID = nil
                 cancelHoverPreview()
             }
         }
+        // Keep the stack visible while the selected note is pulled out, then
+        // clear it away so unrelated coloured tabs do not peek around the open
+        // editor. On collapse the fan returns immediately.
+        .opacity(deck.state.expandedID == nil ? 1 : 0)
+        .allowsHitTesting(deck.state.expandedID == nil)
+        .animation(.easeOut(duration: 0.14)
+                    .delay(deck.state.expandedID == nil ? 0 : 0.30),
+                   value: deck.state.expandedID)
     }
 
     /// The lap comes from negative stack spacing — real layout, so hit areas follow
@@ -332,7 +355,7 @@ struct FanColumn: View {
     private func scheduleHoverOpen(_ id: String) {
         hoverWork?.cancel()
         let work = DispatchWorkItem {
-            guard deck.openOnHover, dragID == nil, deck.state.expandedID != id else { return }
+            guard deck.openOnHover, dragID == nil, deck.state.expandedID == nil else { return }
             previewNoteID = nil
             controller.expand(id)
         }
@@ -412,16 +435,21 @@ struct FanColumn: View {
     }
 }
 
-/// The note emerging from its tab: a short slide off the edge, a touch of scale
-/// anchored there, and a fade. A full-width slide reads as a window flying in.
+/// The note emerging from its tab: a short slide, scale and edge anchored turn
+/// make it read like a card being pulled from the stack rather than a window
+/// flying in from off-screen.
 struct NotePull: ViewModifier {
     let hidden: Bool
     let onRight: Bool
 
     func body(content: Content) -> some View {
         content
-            .offset(x: hidden ? (onRight ? 40 : -40) : 0)
-            .scaleEffect(hidden ? 0.965 : 1, anchor: onRight ? .trailing : .leading)
+            .offset(x: hidden ? (onRight ? 34 : -34) : 0)
+            .scaleEffect(hidden ? 0.94 : 1, anchor: onRight ? .trailing : .leading)
+            .rotation3DEffect(.degrees(hidden ? (onRight ? -7 : 7) : 0),
+                              axis: (x: 0, y: 1, z: 0),
+                              anchor: onRight ? .trailing : .leading,
+                              perspective: 0.8)
             .opacity(hidden ? 0 : 1)
     }
 }
@@ -498,7 +526,7 @@ struct VerticalTab: View {
     var body: some View {
         ZStack(alignment: .top) {
             edgeTabShape(onRight: onRight)
-                .fill(note.palette.paper)
+                .fill(note.palette.tab)
                 .shadow(color: .black.opacity(lifted ? 0.42 : (isOpen || hovering ? 0.32 : 0.22)),
                         radius: lifted ? 16 : (isOpen || hovering ? 9 : 6),
                         x: onRight ? -3 : 3, y: lifted ? 6 : 2)
@@ -754,12 +782,30 @@ struct CogButton: View {
 
 // MARK: - Shared bits
 
+/// A single menu for cards, tabs, floating notes, and the library.
+struct NoteColorMenu: View {
+    let note: Note
+
+    var body: some View {
+        Menu(L10n.text("action.marker_colour")) {
+            ForEach(NoteColor.choices, id: \.markerID) { color in
+                Toggle(color.localizedName, isOn: Binding(
+                    get: { note.palette.markerID == color.markerID },
+                    set: { selected in
+                        if selected { NoteStore.shared.setColor(id: note.id, color: color.markerID) }
+                    }
+                ))
+            }
+        }
+    }
+}
+
 extension View {
     func noteContextMenu(_ note: Note) -> some View {
         contextMenu {
             Button(note.pinned ? L10n.text("action.unpin") : L10n.text("action.pin")) { NoteStore.shared.togglePin(id: note.id) }
             Button(L10n.text("action.archive")) { NoteStore.shared.setArchived(id: note.id, true) }
-            Button(L10n.text("help.cycle_colour")) { NoteStore.shared.cycleColor(id: note.id) }
+            NoteColorMenu(note: note)
             Divider()
             Button(L10n.text("action.delete")) { NoteStore.shared.delete(id: note.id) }
         }

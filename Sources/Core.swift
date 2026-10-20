@@ -49,27 +49,57 @@ enum Crypto {
 
 struct NoteColor {
     let name: String       // stable English archive value
-    let paper: Color      // note body background
-    let dash: Color       // saturated edge dash / colour bar
-    let ink: Color        // text colour on paper
+    let markerID: Int      // canonical choice; old database indices stay intact
+    let dash: Color
+    var paper: Color {
+        switch markerID {
+        case 4: Self.hex(0xEBF1F5)
+        case 5: Self.hex(0xEFF3E9)
+        case 0: Self.hex(0xF8F1DD)
+        default: Self.hex(0xFAF8F2)
+        }
+    }
+    var ink: Color { Self.hex(0x302F2B) }
+    var tab: Color {
+        switch markerID {
+        case 4: Self.hex(0xE3E5E4)
+        case 5: Self.hex(0xE5E7DE)
+        case 0: Self.hex(0xEDE6D6)
+        default: Self.hex(0xE9E6DE)
+        }
+    }
 
-    /// Slightly deeper than a highlighter pastel, so a note reads as paper with
-    /// colour in it rather than a tinted white rectangle.
+    static let defaultIndex = 7
+    // Keep all eight legacy slots and archive names. Only their presentation
+    // changes; opening an old note never rewrites its stored colour or content.
     static let all: [NoteColor] = [
-        NoteColor(name: "Lemon",  paper: hex(0xFCE795), dash: hex(0xE0AD08), ink: hex(0x3A3008)),
-        NoteColor(name: "Peach",  paper: hex(0xFBCFA6), dash: hex(0xE2762A), ink: hex(0x422413)),
-        NoteColor(name: "Rose",   paper: hex(0xFAC4D1), dash: hex(0xDC4570), ink: hex(0x40161F)),
-        NoteColor(name: "Lilac",  paper: hex(0xD9C7FA), dash: hex(0x7C4DEE), ink: hex(0x2A1B44)),
-        NoteColor(name: "Sky",    paper: hex(0xBEDDFA), dash: hex(0x2280D6), ink: hex(0x13293A)),
-        NoteColor(name: "Mint",   paper: hex(0xB4E8D0), dash: hex(0x0E9B6E), ink: hex(0x0F2E23)),
-        NoteColor(name: "Sand",   paper: hex(0xE3D3B4), dash: hex(0xA37B3C), ink: hex(0x372C18)),
-        NoteColor(name: "Slate",  paper: hex(0xCBD6E2), dash: hex(0x4E6579), ink: hex(0x1A242E)),
+        NoteColor(name: "Lemon", markerID: 0, dash: hex(0xAF9257)),
+        NoteColor(name: "Peach", markerID: 0, dash: hex(0xAF9257)),
+        NoteColor(name: "Rose",  markerID: 7, dash: hex(0x969187)),
+        NoteColor(name: "Lilac", markerID: 4, dash: hex(0x7B91A2)),
+        NoteColor(name: "Sky",   markerID: 4, dash: hex(0x7B91A2)),
+        NoteColor(name: "Mint",  markerID: 5, dash: hex(0x849782)),
+        NoteColor(name: "Sand",  markerID: 0, dash: hex(0xAF9257)),
+        NoteColor(name: "Slate", markerID: 7, dash: hex(0x969187)),
     ]
+    static let choices: [NoteColor] = [all[7], all[4], all[5], all[0]]
+
+    static func randomIndex() -> Int { choices.randomElement()!.markerID }
 
     static func at(_ i: Int) -> NoteColor { all[((i % all.count) + all.count) % all.count] }
 
+    static func nextIndex(after index: Int) -> Int {
+        let current = choices.firstIndex { $0.markerID == at(index).markerID } ?? 0
+        return choices[(current + 1) % choices.count].markerID
+    }
+
     var localizedName: String {
-        L10n.text("color.\(name.lowercased())")
+        switch markerID {
+        case 4: L10n.text("marker.blue")
+        case 5: L10n.text("marker.sage")
+        case 0: L10n.text("marker.ochre")
+        default: L10n.text("marker.neutral")
+        }
     }
 
     private static func hex(_ v: UInt32) -> Color {
@@ -127,7 +157,17 @@ enum Ink {
 
     /// The hand (or face) note bodies are set in.
     static func body(_ size: CGFloat) -> NSFont {
-        let f = face
+        body(size, face: face)
+    }
+
+    /// Resolve a preview without changing the selected face or the tab cache.
+    /// Use the same optical size adjustment as the actual note body.
+    static func body(_ size: CGFloat, fontName: String) -> NSFont {
+        let f = faces.first { $0.body == fontName } ?? faces[0]
+        return body(size, face: f)
+    }
+
+    private static func body(_ size: CGFloat, face f: NoteFace) -> NSFont {
         guard !f.body.isEmpty, let font = NSFont(name: f.body, size: size + f.bump) else {
             return .systemFont(ofSize: size)
         }
@@ -265,7 +305,7 @@ struct Note: Identifiable, Hashable {
     var id: String = UUID().uuidString
     var title: String = ""
     var body: String = ""
-    var color: Int = 0
+    var color: Int = NoteColor.randomIndex()
     var created: Date = Date()
     var modified: Date = Date()
     var archived: Bool = false
@@ -292,8 +332,43 @@ struct Note: Identifiable, Hashable {
     var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        let derived = Self.derivedTitle(from: body)
-        return derived.isEmpty ? L10n.text("note.untitled") : derived
+        return L10n.text("note.untitled")
+    }
+
+    /// One-time conversion from the old first-body-line title convention. Only
+    /// remove a line when it supplied the title or repeats the stored title.
+    /// Subsequent section headings and unrelated body text remain intact.
+    mutating func separateLegacyTitle() {
+        let source = body as NSString
+        var location = 0
+        while location < source.length {
+            let range = source.lineRange(for: NSRange(location: location, length: 0))
+            let raw = source.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty { location = NSMaxRange(range); continue }
+            let candidate = Tasks.stripped(raw.replacingOccurrences(of: "^#{1,6}\\s*", with: "", options: .regularExpression))
+            guard !candidate.isEmpty else { return }
+            let current = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard current.isEmpty || current == candidate || current == Self.derivedTitle(from: raw) else { return }
+            if current.isEmpty || current == Self.derivedTitle(from: raw) { title = candidate }
+            // A leading task, table, or code example is body content even if
+            // the old interface used it as the derived tab label.
+            if Tasks.isTask(raw) || raw.hasPrefix("- ") || raw.hasPrefix("* ")
+                || raw.hasPrefix("| ") || raw.hasPrefix("```") || raw.hasPrefix("~~~") {
+                return
+            }
+            body = source.substring(from: NSMaxRange(range))
+                .trimmingCharacters(in: .newlines)
+            return
+        }
+    }
+
+    static func splitDocumentTitle(title: String, body: String) -> (title: String, body: String) {
+        guard body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("# ") else {
+            return (title, body)
+        }
+        var note = Note(title: title, body: body)
+        note.separateLegacyTitle()
+        return (note.title, note.body)
     }
 
     /// Completed / total, or nil when the note holds no tasks.
@@ -309,13 +384,10 @@ struct Note: Identifiable, Hashable {
         return total > 0 ? (done, total) : nil
     }
 
-    /// Collapsed snippet used as list subtitle.
-    /// If the note has an independent custom title, the first line of the body is
-    /// part of the content and included in the preview; otherwise the first line
-    /// is skipped because it already serves as the title.
+    /// Collapsed body snippet used as list subtitle. The title is independent.
     var preview: String {
         let lines = body.split(whereSeparator: \.isNewline).map(String.init)
-        let rest = (hasCustomTitle ? lines : Array(lines.dropFirst()))
+        let rest = lines
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         return rest.count > 120 ? String(rest.prefix(120)) + "…" : rest
@@ -332,6 +404,13 @@ enum Tasks {
     static let openPrefix = "\u{2610} "
     static let donePrefix = "\u{2611} "
 
+    private static let openMarkdown = try! NSRegularExpression(
+        pattern: "^([ \\t]*)[-*][ \\t]+\\[[ ]\\](?:[ \\t]+|$)",
+        options: [.anchorsMatchLines])
+    private static let doneMarkdown = try! NSRegularExpression(
+        pattern: "^([ \\t]*)[-*][ \\t]+\\[[xX]\\](?:[ \\t]+|$)",
+        options: [.anchorsMatchLines])
+
     static func marker(of line: some StringProtocol) -> Character? {
         guard let f = line.first, f == open || f == done else { return nil }
         return f
@@ -347,12 +426,67 @@ enum Tasks {
 
     /// Markdown task syntax in, ☐/☑ out.
     static func fromMarkdown(_ text: String) -> String {
-        text.replacingOccurrences(of: "^(\\s*)[-*]\\s+\\[[ ]\\]\\s+",
-                                  with: "$1" + openPrefix,
-                                  options: [.regularExpression])
-            .replacingOccurrences(of: "^(\\s*)[-*]\\s+\\[[xX]\\]\\s+",
-                                  with: "$1" + donePrefix,
-                                  options: [.regularExpression])
+        normalizedForEditor(text, selection: nil).text
+    }
+
+    /// Normalize Markdown task prefixes while preserving an editor selection.
+    /// The editor stores its live form as ☐ / ☑ so the same representation can
+    /// drive rendering, click-to-toggle, Return continuation, and export.
+    static func normalizedForEditor(_ text: String,
+                                    selection: NSRange?) -> (text: String, selection: NSRange?) {
+        let source = text as NSString
+        let full = NSRange(location: 0, length: source.length)
+        let matches = [
+            (openMarkdown.matches(in: text, range: full), openPrefix),
+            (doneMarkdown.matches(in: text, range: full), donePrefix)
+        ].flatMap { matches, marker in
+            matches.map { ($0, marker) }
+        }.sorted { $0.0.range.location < $1.0.range.location }
+
+        guard !matches.isEmpty else { return (text, selection) }
+
+        func replacement(for match: NSTextCheckingResult, marker: String) -> String {
+            source.substring(with: match.range(at: 1)) + marker
+        }
+
+        func mapped(_ position: Int) -> Int {
+            var oldCursor = 0
+            var newCursor = 0
+            for (match, marker) in matches {
+                let range = match.range
+                let before = range.location - oldCursor
+                if position <= range.location {
+                    return newCursor + max(0, position - oldCursor)
+                }
+                newCursor += before
+                let replacementLength = (source.substring(with: match.range(at: 1)) + marker)
+                    .utf16.count
+                if position <= NSMaxRange(range) {
+                    return newCursor + min(position - range.location, replacementLength)
+                }
+                newCursor += replacementLength
+                oldCursor = NSMaxRange(range)
+            }
+            return newCursor + max(0, position - oldCursor)
+        }
+
+        var result = ""
+        var cursor = 0
+        for (match, marker) in matches {
+            let range = match.range
+            result += source.substring(with: NSRange(location: cursor,
+                                                      length: range.location - cursor))
+            result += replacement(for: match, marker: marker)
+            cursor = NSMaxRange(range)
+        }
+        result += source.substring(with: NSRange(location: cursor,
+                                                  length: source.length - cursor))
+
+        let mappedSelection = selection.map {
+            NSRange(location: mapped($0.location),
+                    length: max(0, mapped(NSMaxRange($0)) - mapped($0.location)))
+        }
+        return (result, mappedSelection)
     }
 
     /// ☐/☑ out, Markdown task syntax in.

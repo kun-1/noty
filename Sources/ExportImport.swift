@@ -44,6 +44,45 @@ enum Transfer {
 
     enum Format { case markdown, plainText, singleFile, stickies }
 
+    /// Save a copy of one note. The save panel owns filename selection and
+    /// overwrite confirmation; routine autosave continues to use the database.
+    @discardableResult
+    static func saveMarkdown(_ note: Note) -> URL? {
+        let panel = NSSavePanel()
+        panel.title = L10n.text("export.save_markdown_title")
+        panel.message = L10n.text("export.save_markdown_message")
+        panel.prompt = L10n.text("action.save_markdown")
+        panel.nameFieldStringValue = markdownFilename(note)
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.allowsOtherFileTypes = false
+        panel.isExtensionHidden = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = Settings.markdownSaveDirectory
+        // The deck can sit above full-screen apps. Keep the system dialog
+        // above that panel too, without changing the note's window level.
+        panel.level = NSWindow.Level(rawValue: max(NSApp.keyWindow?.level.rawValue ?? 0,
+                                                    NSWindow.Level.modalPanel.rawValue))
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try writeMarkdown(note, to: url)
+            Settings.markdownSaveDirectory = url.deletingLastPathComponent()
+            return url
+        } catch {
+            alert(L10n.text("export.failed_title"), error.localizedDescription)
+            return nil
+        }
+    }
+
+    static func markdownFilename(_ note: Note) -> String {
+        let base = safeName(note)
+        return base.lowercased().hasSuffix(".md") ? base : base + ".md"
+    }
+
+    static func writeMarkdown(_ note: Note, to url: URL) throws {
+        try markdownBody(note).write(to: url, atomically: true, encoding: .utf8)
+    }
+
     static func export(_ format: Format, notes: [Note]) {
         guard !notes.isEmpty else {
             alert(L10n.text("export.empty_title"), L10n.text("export.empty_body"))
@@ -52,7 +91,7 @@ enum Transfer {
         NSApp.activate()
         switch format {
         case .markdown:  exportPerFile(notes, ext: "md",  render: markdownBody)
-        case .plainText: exportPerFile(notes, ext: "txt", render: { $0.body })
+        case .plainText: exportPerFile(notes, ext: "txt", render: { "\($0.displayTitle)\n\n\($0.body)" })
         case .singleFile: exportSingle(notes)
         case .stickies:  exportArchive(notes)
         }
@@ -139,15 +178,8 @@ enum Transfer {
         }
     }
 
-    private static func markdownBody(_ n: Note) -> String {
-        let source = Tasks.toMarkdown(n.body)
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let first = lines.first?.trimmingCharacters(in: .whitespaces) ?? ""
-        // Promote a bare first line to an H1 so the file reads as a document.
-        if !first.isEmpty && !first.hasPrefix("#") && !first.hasPrefix("- [") {
-            return (["# " + first] + lines.dropFirst()).joined(separator: "\n")
-        }
-        return source
+    static func markdownBody(_ n: Note) -> String {
+        "# \(n.displayTitle)\n\n\(Tasks.toMarkdown(n.body))"
     }
 
     // MARK: Import
@@ -186,7 +218,6 @@ enum Transfer {
                 n.body = Tasks.fromMarkdown(body)
                 n.title = Note.derivedTitle(from: body)
                 if n.title.isEmpty { n.title = url.deletingPathExtension().lastPathComponent }
-                n.color = abs(url.lastPathComponent.hashValue) % NoteColor.all.count
                 incoming.append(n)
             }
         }

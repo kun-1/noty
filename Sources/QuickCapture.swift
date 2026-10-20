@@ -37,7 +37,7 @@ final class QuickCapture: NSObject, NSWindowDelegate {
         p.isReleasedWhenClosed = false
         p.delegate = self
         p.contentView = NSHostingView(rootView: CaptureView(
-            onSave: { [weak self] text, target in self?.save(text, into: target) },
+            onSave: { [weak self] text, target, color in self?.save(text, into: target, color: color) },
             onCancel: { [weak self] in self?.dismiss() }))
 
         // On the screen the pointer is on, a little above centre — where the eye
@@ -57,7 +57,7 @@ final class QuickCapture: NSObject, NSWindowDelegate {
         p.makeKeyAndOrderFront(nil)
     }
 
-    private func save(_ text: String, into targetID: String?) {
+    private func save(_ text: String, into targetID: String?, color: Int) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             // Append to the chosen note — or a fresh one when none was picked,
@@ -66,7 +66,7 @@ final class QuickCapture: NSObject, NSWindowDelegate {
                 let body = note.body.isEmpty ? trimmed : note.body + "\n" + trimmed
                 NoteStore.shared.updateBody(id: targetID, body: body)
             } else {
-                _ = NoteStore.shared.create(body: trimmed)
+                _ = NoteStore.shared.create(body: trimmed, color: color)
             }
         }
         dismiss()
@@ -97,10 +97,11 @@ private final class CapturePanel: NSPanel {
 }
 
 private struct CaptureView: View {
-    let onSave: (String, String?) -> Void
+    let onSave: (String, String?, Int) -> Void
     let onCancel: () -> Void
 
     @State private var text = ""
+    @State private var newNoteColor = NoteColor.randomIndex()
     /// nil — a new note. Otherwise the captured text is appended to this one,
     /// which is what issue #26 asked for: jot into an existing tab, not a pile
     /// of new ones.
@@ -109,11 +110,10 @@ private struct CaptureView: View {
 
     private var targets: [Note] { Array(NoteStore.shared.active.prefix(8)) }
 
-    /// The paper previews the destination: the chosen note's colour, or the
-    /// colour a new note would get.
+    /// Pick once per capture so the paper preview matches the saved note.
     private var pal: NoteColor {
         if let targetID, let n = NoteStore.shared.note(id: targetID) { return n.palette }
-        return NoteColor.at(NoteStore.shared.notes.count % NoteColor.all.count)
+        return NoteColor.at(newNoteColor)
     }
 
     var body: some View {
@@ -145,7 +145,7 @@ private struct CaptureView: View {
                 .onKeyPress(.return, phases: .down) { press in
                     // ↩ saves; ⇧↩ falls through to the editor as a newline.
                     guard !press.modifiers.contains(.shift) else { return .ignored }
-                    onSave(text, targetID)
+                    onSave(text, targetID, newNoteColor)
                     return .handled
                 }
                 .onKeyPress(.escape) { onCancel(); return .handled }

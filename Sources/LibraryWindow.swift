@@ -19,6 +19,7 @@ final class LibraryModel: ObservableObject {
     @Published var mode: LibraryMode = .all
     @Published var query = ""
     @Published var selection: String?
+    @Published var titleFocusNoteID: String?
     let bridge = EditorBridge()
 }
 
@@ -157,7 +158,13 @@ struct LibraryView: View {
 
             Divider()
             HStack(spacing: 12) {
-                Button { NoteStore.shared.create() } label: {
+                Button {
+                    let note = NoteStore.shared.create()
+                    model.mode = .all
+                    model.query = ""
+                    model.titleFocusNoteID = note.id
+                    model.selection = note.id
+                } label: {
                     Label(L10n.text("menu.new_note"), systemImage: "plus").font(.system(size: 11.5))
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -239,7 +246,10 @@ struct LibraryView: View {
     @ViewBuilder
     private var detail: some View {
         if let note = selected {
-            LibraryDetail(note: note, bridge: model.bridge)
+            LibraryDetail(note: note, bridge: model.bridge,
+                          focusTitleOnAppear: model.titleFocusNoteID == note.id) {
+                if model.titleFocusNoteID == note.id { model.titleFocusNoteID = nil }
+            }
                 .id(note.id)
         } else {
             VStack(spacing: 8) {
@@ -257,6 +267,8 @@ struct LibraryView: View {
 struct LibraryDetail: View {
     let note: Note
     let bridge: EditorBridge
+    var focusTitleOnAppear = false
+    var didFocusTitle: () -> Void = {}
 
     @State private var text = ""
     @State private var title = ""
@@ -274,26 +286,15 @@ struct LibraryDetail: View {
                 }
                 .buttonStyle(.plain)
                 .help(L10n.text("help.pick_colour"))
-                .contextMenu {
-                    ForEach(Array(NoteColor.all.enumerated()), id: \.offset) { idx, c in
-                        Button(idx == note.color ? "✓ \(c.localizedName)" : c.localizedName) {
-                            NoteStore.shared.setColor(id: note.id, color: idx)
-                        }
-                    }
-                }
+                .contextMenu { NoteColorMenu(note: note) }
 
-                ZStack(alignment: .leading) {
-                    if title.isEmpty {
-                        Text(note.hasCustomTitle ? L10n.text("note.title_prompt") : (Note.derivedTitle(from: text).isEmpty ? L10n.text("note.untitled") : Note.derivedTitle(from: text)))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .allowsHitTesting(false)
-                    }
-                    TextField("", text: $title)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1)
+                NoteTitleField(text: $title, bridge: bridge, noteID: note.id,
+                               fontSize: 13, ink: NSColor(pal.ink),
+                               requestInitialFocus: focusTitleOnAppear,
+                               didFocus: didFocusTitle) {
+                            titleSaveWork?.cancel()
+                            NoteStore.shared.updateTitle(id: note.id, title: title)
                 }
-                .font(.system(size: 13, weight: .semibold))
                 .contextMenu {
                     if note.hasCustomTitle {
                         Button(L10n.text("note.title_reset")) {
@@ -305,10 +306,10 @@ struct LibraryDetail: View {
 
                 Spacer()
                 Text(L10n.format("note.edited", Fmt.ago(note.modified)))
-                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .font(.system(size: 10.5)).foregroundStyle(pal.ink.opacity(0.65))
 
                 NoteTextDirectionMenu(direction: note.textDirection,
-                                      foreground: .secondary) {
+                                      foreground: pal.ink.opacity(0.65)) {
                     NoteStore.shared.setTextDirection(id: note.id, direction: $0)
                 }
 
@@ -324,20 +325,21 @@ struct LibraryDetail: View {
                 } label: {
                     Image(systemName: "trash").font(.system(size: 11))
                 }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .buttonStyle(.plain).foregroundStyle(pal.ink.opacity(0.65))
             }
             .padding(.horizontal, 16)
             .padding(.top, 34)
             .padding(.bottom, 10)
-            .background(pal.dash.opacity(0.12))
+            .background(pal.paper)
 
-            NoteTextView(text: $text, ink: NSColor(pal.ink), bridge: bridge,
+            NoteTextView(text: $text, ink: NSColor(pal.ink), bridge: bridge, noteID: note.id,
                          autofocus: false, fontSize: Settings.noteFontSize,
                          markdownEnabled: Settings.markdownStyling,
                          textDirection: note.textDirection,
                          styleToken: "\(note.color)|\(Settings.noteFontSize)|\(Settings.noteFontName)|\(Settings.markdownStyling)")
                 .background(pal.paper)
         }
+        .environment(\.colorScheme, .light)
         .onAppear {
             text = note.body
             title = note.title
@@ -347,6 +349,12 @@ struct LibraryDetail: View {
             title = note.title
         }
         .onChange(of: text) { _, v in
+            let document = Note.splitDocumentTitle(title: title, body: v)
+            if document.body != v {
+                title = document.title
+                text = document.body
+                return
+            }
             saveWork?.cancel()
             let w = DispatchWorkItem { NoteStore.shared.updateBody(id: note.id, body: v) }
             saveWork = w

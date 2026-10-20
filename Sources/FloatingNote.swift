@@ -202,7 +202,9 @@ private struct FloatingNoteView: View {
     @ObservedObject private var store = NoteStore.shared
     @StateObject private var bridge = EditorBridge()
     @State private var text = ""
+    @State private var title = ""
     @State private var saveWork: DispatchWorkItem?
+    @State private var titleSaveWork: DispatchWorkItem?
 
     private var note: Note? { store.note(id: noteID) }
 
@@ -212,7 +214,7 @@ private struct FloatingNoteView: View {
             VStack(spacing: 0) {
                 header(note, pal)
                 NoteTextView(text: $text, ink: NSColor(pal.ink),
-                             bridge: bridge, autofocus: false,
+                             bridge: bridge, noteID: note.id, autofocus: false,
                              fontSize: Settings.noteFontSize,
                              markdownEnabled: Settings.markdownStyling,
                              textDirection: note.textDirection,
@@ -220,8 +222,7 @@ private struct FloatingNoteView: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LinearGradient(colors: [pal.paper, pal.paper.opacity(0.88)],
-                                         startPoint: .top, endPoint: .bottom))
+                    .fill(pal.paper)
                     .shadow(color: .black.opacity(0.30), radius: 16, y: 5)
             )
             .overlay(
@@ -229,10 +230,17 @@ private struct FloatingNoteView: View {
                     .strokeBorder(pal.ink.opacity(0.14), lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .onAppear { text = note.body }
+            .onAppear { text = note.body; title = note.title }
             .onChange(of: text) { _, value in
                 onActivity()
                 scheduleSave(value)
+            }
+            .onChange(of: title) { _, value in
+                onActivity()
+                titleSaveWork?.cancel()
+                let work = DispatchWorkItem { NoteStore.shared.updateTitle(id: noteID, title: value) }
+                titleSaveWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
             }
             .onDisappear { flush() }
         }
@@ -241,10 +249,8 @@ private struct FloatingNoteView: View {
     private func header(_ note: Note, _ pal: NoteColor) -> some View {
         HStack(spacing: 8) {
             Circle().fill(pal.dash).frame(width: 8, height: 8)
-            Text(note.displayTitle)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(pal.ink.opacity(0.92))
-                .lineLimit(1)
+            NoteTitleField(text: $title, bridge: bridge, noteID: note.id,
+                           fontSize: 12.5, ink: NSColor(pal.ink)) { flush() }
             Spacer(minLength: 6)
             Button {
                 NoteStore.shared.togglePin(id: note.id)
@@ -259,25 +265,23 @@ private struct FloatingNoteView: View {
             .buttonStyle(.plain)
             .foregroundStyle(pal.ink.opacity(note.pinned ? 0.85 : 0.4))
             .help(note.pinned ? L10n.text("help.unpin") : L10n.text("help.pin"))
-            Button { flush(); onClose() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(pal.ink.opacity(0.45))
-            .help(L10n.text("action.close"))
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
         .contentShape(Rectangle())
+        .contextMenu { NoteColorMenu(note: note) }
         // The header is the handle: NSWindow does the dragging natively, which
         // keeps it smooth and lets it cross displays for free.
         .gesture(WindowDragGesture())
     }
 
     private func scheduleSave(_ value: String) {
+        let document = Note.splitDocumentTitle(title: title, body: value)
+        if document.body != value {
+            title = document.title
+            text = document.body
+            return
+        }
         saveWork?.cancel()
         let work = DispatchWorkItem {
             NoteStore.shared.updateBody(id: noteID, body: value)
@@ -288,6 +292,8 @@ private struct FloatingNoteView: View {
 
     private func flush() {
         saveWork?.cancel()
+        titleSaveWork?.cancel()
+        NoteStore.shared.updateTitle(id: noteID, title: title)
         if !text.isEmpty || note?.body.isEmpty == false {
             NoteStore.shared.updateBody(id: noteID, body: text)
         }

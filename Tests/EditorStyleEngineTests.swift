@@ -13,9 +13,16 @@ struct EditorStyleEngineTests {
         testDistantRangesStayDisjoint()
         testUTF16Ranges()
         testMarkedTextAccumulation()
-        testCoordinatorDefersMarkedTextStyling()
-        testCoordinatorStylesOnlyAfterCompletedTextChange()
+        testMarkdownTaskStorageAdapter()
+        testMarkdownEngineEditorIntegration()
+        testMarkdownTaskAndLatexRendering()
+        testEditorBridgeWaitsForEngineMount()
+        testMarkdownListInputLayout()
         testScopedMarkdownAndTasks()
+        testMarkdownTaskNormalization()
+        testMarkdownTables()
+        testIndependentTitleMigration()
+        testTitleMigrationBackup()
         testMarkdownCanBeRemovedIncrementally()
         testMarkdownLinks()
         testStaleLinkAttributesAreCleared()
@@ -25,6 +32,9 @@ struct EditorStyleEngineTests {
         testTextDirectionDatabaseMigration()
         LocalizationTests.run { check($0, $1) }
         testCustomNoteTitleBehavior()
+        testQuietPaletteCompatibility()
+        testSingleNoteMarkdownSave()
+        testTypedSlashCompletion()
 
         guard failures == 0 else {
             fputs("EditorStyleEngineTests: \(failures) failure(s)\n", stderr)
@@ -38,6 +48,184 @@ struct EditorStyleEngineTests {
         guard !condition() else { return }
         failures += 1
         fputs("\(file):\(line): failure: \(message)\n", stderr)
+    }
+
+    // The command-line test runner does not own application activation. Model
+    // an eligible key window here; verify real focus separately in the app.
+    private final class CompletionTestWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    private static func testTypedSlashCompletion() {
+        let note = TestNoteText("")
+        let bridge = EditorBridge()
+        let root = NoteTextView(text: Binding(get: { note.value }, set: { note.value = $0 }),
+                                ink: .textColor, bridge: bridge,
+                                noteID: "typed-slash-test", autofocus: false, markdownEnabled: true)
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        let window = CompletionTestWindow(contentRect: hosting.frame, styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        defer { window.close() }
+        guard let tv = findNativeTextView(in: hosting),
+              let coordinator = tv.delegate as? NativeTextViewCoordinator else {
+            check(false, "slash regression must mount the native editor"); return
+        }
+        window.makeFirstResponder(tv)
+        check(window.isKeyWindow && window.firstResponder === tv,
+              "slash tests must run in an active editor window")
+        let picker = SlashMenuController()
+        picker.bind(to: tv, documentId: "typed-slash-test")
+        defer { picker.detach() }
+        coordinator.blockCommands = SlashCommands.all
+        coordinator.onBlockCompletion = { picker.receive($0) }
+        coordinator.onInlinePreviewKey = { picker.handle($0) }
+
+        func scan(_ source: String) -> BlockCompletionContext? {
+            tv.string = source
+            tv.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+            coordinator.updateBlockCompletion(tv, text: source as NSString, protectedTokens: [])
+            return coordinator.blockCompletionContext
+        }
+        for (query, expected) in [("/", ["table", "code", "task", "formula", "link"]),
+                                  ("/t", ["table", "task"]), ("/tab", ["table"]),
+                                  ("/code", ["code"]), ("/task", ["task"]),
+                                  ("/math", ["formula"]), ("/LATEX", ["formula"]),
+                                  ("/l", ["link"]), ("/L", ["link"]),
+                                  ("/la", ["formula"]), ("/url", ["link"]),
+                                  ("/li", ["link"]), ("/链接", ["link"])] {
+            check(scan(query)?.candidates.map(\.id) == expected,
+                  "typed query \(query) must filter the available commands")
+        }
+        for source in ["/unknown", "/path/to", "/link ", "正文 /link", "https://example.com"] {
+            check(scan(source) == nil && tv.string == source,
+                  "unmatched queries and ordinary text must remain unchanged: \(source)")
+        }
+        let source = "中文🙂\n  /link"
+        let context = scan(source)
+        check(context?.replacementRange == (source as NSString).range(of: "/link"),
+              "replacement must cover the complete query using UTF-16 offsets")
+        check(scan("/li")?.candidates.count == 1 && scan("/")?.candidates.count == 5,
+              "backspacing query letters must restore the full list")
+        _ = scan("/code")
+        let protected = MarkdownToken(kind: .codeBlock, range: NSRange(location: 0, length: 5),
+                                      contentRange: NSRange(location: 0, length: 5), markerRanges: [])
+        coordinator.updateBlockCompletion(tv, text: tv.string as NSString, protectedTokens: [protected])
+        check(coordinator.blockCompletionContext == nil, "code/math protection must still suppress slash completion")
+        coordinator.configuration.rawSourceMode = true
+        check(scan("/link") == nil, "raw source mode must not run slash completion")
+        coordinator.configuration.rawSourceMode = false
+
+        // No runloop between queries and Enter: the host must use the latest context.
+        _ = scan("/")
+        _ = scan("/l")
+        let handled = coordinator.textView(tv, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        check(handled && picker.pending?.expectedText == "/l" && picker.pending?.commandId == "link",
+              "rapid typing followed by Enter must confirm the current filtered command")
+        if let request = picker.pending {
+            coordinator.applyBlockCompletion(request, to: tv)
+            check(tv.string == "[]()" && tv.selectedRange() == NSRange(location: 1, length: 0),
+                  "link insertion must remove the entire slash query and leave empty brackets with the caret inside")
+        }
+        if let stale = scan("/li"), let link = stale.candidates.first {
+            let request = BlockCompletionRequest(context: stale, command: link)
+            _ = scan("/link")
+            coordinator.applyBlockCompletion(request, to: tv)
+            check(tv.string == "/link", "a stale query must never overwrite newer typed text")
+        }
+
+        let title = TestNoteText("Old title")
+        var submissions = 0
+        bridge.titleFocusNoteID = "typed-slash-test"
+        let titleField = NoteTitleField(text: Binding(get: { title.value }, set: { title.value = $0 }),
+                                       bridge: bridge, noteID: "typed-slash-test", fontSize: 13,
+                                       ink: .textColor, onSubmit: { submissions += 1 })
+        let titleCoordinator = titleField.makeCoordinator()
+        let field = NSTextField(string: "刚输入的标题")
+        let submitted = titleCoordinator.control(field, textView: tv,
+                                                  doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        check(submitted && submissions == 1 && title.value == "刚输入的标题",
+              "Return must commit the latest title and submit exactly once")
+        check(window.firstResponder === tv && titleCoordinator.appliedInitialFocus,
+              "Return must hand focus to the body and cancel queued initial-title focus")
+    }
+
+    private static func testQuietPaletteCompatibility() {
+        let legacyNames = ["Lemon", "Peach", "Rose", "Lilac", "Sky", "Mint", "Sand", "Slate"]
+        let markerIDs = Set(NoteColor.choices.map(\.markerID))
+        let ink = NSColor(NoteColor.at(NoteColor.defaultIndex).ink)
+        for _ in 0..<32 {
+            check(markerIDs.contains(Note().color), "new notes must randomly choose from the four available colours")
+        }
+        check(markerIDs.count == 4, "offer neutral plus three optional marker colours")
+        for (index, name) in legacyNames.enumerated() {
+            let original = Note(title: "Existing note", body: "Keep this content", color: index)
+            let exported = StickyNote(original)
+            check(exported.color == index && exported.colorName == name,
+                  "legacy colour \(index) must keep its archive index and English name")
+            check(exported.note.color == index && exported.note.body == original.body,
+                  "archive round trips must preserve stored colours and content")
+            check(markerIDs.contains(original.palette.markerID),
+                  "every old colour must resolve to an available marker")
+            check(NSColor(original.palette.paper) == NSColor(NoteColor.at(original.palette.markerID).paper)
+                    && NSColor(original.palette.ink) == ink,
+                  "legacy colours must use the matching paper tint and shared dark text")
+            check(markerIDs.contains(NoteColor.nextIndex(after: index)),
+                  "cycling from old colours must use only the four current choices")
+        }
+        var index = NoteColor.defaultIndex
+        var visited = Set<Int>()
+        for _ in 0..<4 {
+            visited.insert(index)
+            index = NoteColor.nextIndex(after: index)
+        }
+        check(visited == markerIDs && index == NoteColor.defaultIndex,
+              "the colour shortcut must visit each choice once and return to neutral")
+        let papers = NoteColor.choices.map { NSColor($0.paper) }
+        for i in papers.indices {
+            for j in papers.indices where i != j {
+                check(papers[i] != papers[j], "each colour choice must visibly change the paper")
+            }
+        }
+    }
+
+    private static func testSingleNoteMarkdownSave() {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("noty-markdown-save-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let body = "课堂中文笔记\n\n☐ 待复习\n☑ 已理解\n\n| 概念 | 含义 |\n| --- | --- |\n| 例子 | 内容 |\n\n```swift\nlet x = 1\n```\n\n$$\nx^2 + y^2\n$$\n"
+            let note = Note(title: "第 01 课 / 课程笔记", body: body)
+            let filename = Transfer.markdownFilename(note)
+            check(filename == "第 01 课 - 课程笔记.md", "sanitize the title into a Markdown filename")
+            check(Transfer.markdownFilename(Note(title: "第 02 课.md")) == "第 02 课.md",
+                  "a Markdown title must not acquire a duplicate extension")
+            let url = folder.appendingPathComponent(filename)
+            try Transfer.writeMarkdown(note, to: url)
+            let written = try String(contentsOf: url, encoding: .utf8)
+            check(written == "# \(note.title)\n\n" + Tasks.toMarkdown(body),
+                  "save a UTF-8 copy with the current title and all Markdown content")
+            check(written.contains("- [ ] 待复习") && written.contains("- [x] 已理解"),
+                  "stored checkbox prefixes must export as standard Markdown tasks")
+            check(note.body == body, "saving a copy must not mutate the original note")
+            var edited = note
+            edited.body += "\n刚刚输入的最后一句。"
+            try Transfer.writeMarkdown(edited, to: url)
+            let updated = try String(contentsOf: url, encoding: .utf8)
+            check(updated == Transfer.markdownBody(edited),
+                  "saving a replacement must include the latest draft")
+            do {
+                try Transfer.writeMarkdown(note, to: folder.appendingPathComponent("missing/note.md"))
+                check(false, "an unwritable destination must report failure")
+            } catch { /* The UI displays this error rather than claiming success. */ }
+        } catch {
+            check(false, "single-note Markdown file round trip failed: \(error)")
+        }
     }
 
     private static func testTextDirectionConfiguration() {
@@ -251,122 +439,261 @@ struct EditorStyleEngineTests {
         check(!edits.hasPendingEdits, "composition commit must clear accumulated ranges")
     }
 
-    private final class TextBox {
+    private static func testMarkdownTaskStorageAdapter() {
+        let stored = "☐ 中文待办\n  ☑ 已完成\n普通正文"
+        let markdown = Tasks.toMarkdown(stored)
+        check(markdown == "- [ ] 中文待办\n  - [x] 已完成\n普通正文",
+              "editor boundary must export Noty task markers as Markdown without losing indentation")
+        check(Tasks.fromMarkdown(markdown) == stored,
+              "Markdown task lists must convert back to Noty's persisted markers")
+        check(Tasks.fromMarkdown("- [X] 大写已完成\n- [ ] 新任务") == "☑ 大写已完成\n☐ 新任务",
+              "Markdown task adapter must accept standard checked and unchecked syntax")
+    }
+
+    private final class TestNoteText {
         var value: String
         init(_ value: String) { self.value = value }
     }
 
-    private static func testCoordinatorDefersMarkedTextStyling() {
+    private static func testMarkdownEngineEditorIntegration() {
         _ = NSApplication.shared
-        let box = TextBox("prefix ")
-        let binding = Binding<String>(get: { box.value }, set: { box.value = $0 })
-        let parent = NoteTextView(text: binding,
-                                  ink: .textColor,
-                                  bridge: EditorBridge(),
-                                  autofocus: false,
-                                  fontSize: 13.5,
-                                  markdownEnabled: true)
-        let coordinator = NoteTextView.Coordinator(parent)
-        let tv = makeTaskTextView(box.value)
-        tv.delegate = coordinator
-        coordinator.attach(to: tv)
-        tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+        let note = TestNoteText("☐ 中文待办\n☑ 已完成\n普通正文\n\n| 名称 | 值 |\n|---|---|\n| 项目 | 一个 |")
+        let bridge = EditorBridge()
+        let binding = Binding<String>(get: { note.value }, set: { note.value = $0 })
+        let root = NoteTextView(text: binding, ink: .textColor, bridge: bridge,
+                                noteID: "markdown-engine-test", autofocus: false,
+                                markdownEnabled: true)
+        let hostingView = NSHostingView(rootView: root)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 640, height: 420)
+        let window = NSWindow(contentRect: hostingView.frame,
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        defer { window.close() }
 
-        tv.setMarkedText("zhongwen",
-                         selectedRange: NSRange(location: 8, length: 0),
-                         replacementRange: NSRange(location: NSNotFound, length: 0))
-        check(tv.hasMarkedText(), "AppKit test setup must create a marked range")
-        let marked = tv.markedRange()
-        check(marked.location != NSNotFound && marked.length > 0,
-              "marked-text setup must expose a valid UTF-16 range")
-        guard marked.location != NSNotFound, marked.length > 0,
-              let storage = tv.textStorage else { return }
+        guard let textView = findNativeTextView(in: hostingView) else {
+            check(false, "SwiftMarkdownEngine must mount its native text view in Noty's editor")
+            return
+        }
+        check(bridge.textView === textView,
+              "Noty's search and focus bridge must connect to the engine-owned text view")
+        check(textView.string == "- [ ] 中文待办\n- [x] 已完成\n普通正文\n\n| 名称 | 值 |\n|---|---|\n| 项目 | 一个 |",
+              "engine editor must receive Markdown while Noty storage keeps its task markers")
 
-        storage.addAttribute(.notyHidden, value: true, range: marked)
-        let compositionSelection = tv.selectedRange()
-        coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
-        check(tv.hasMarkedText(), "coordinator must not commit an active composition")
-        check(tv.markedRange() == marked, "coordinator must not move the marked range")
-        check(tv.selectedRange() == compositionSelection,
-              "coordinator must not move selection during composition")
-        check(storage.attribute(.notyHidden, at: marked.location,
-                                effectiveRange: nil) != nil,
-              "coordinator must not run styling while marked text exists")
+        var checkboxStates: [Bool] = []
+        textView.textStorage?.enumerateAttribute(.taskCheckbox,
+                                                 in: NSRange(location: 0, length: textView.string.utf16.count)) { value, _, _ in
+            if let checked = value as? Bool { checkboxStates.append(checked) }
+        }
+        check(checkboxStates == [false, true],
+              "engine must style unchecked and completed task checkboxes")
 
-        tv.unmarkText()
-        let committedSelection = tv.selectedRange()
-        coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
-        check(!tv.hasMarkedText(), "composition must be committed before deferred styling")
-        check(tv.selectedRange() == committedSelection,
-              "deferred styling must preserve the committed caret")
-        check(storage.attribute(.notyHidden, at: marked.location,
-                                effectiveRange: nil) == nil,
-              "composition commit must process the accumulated dirty range")
-        check(box.value == tv.string, "committed marked text must reach the SwiftUI binding")
+        let coordinator = textView.delegate as? NativeTextViewCoordinator
+        check(coordinator?.cachedParsedDocument?.tableTokens.count == 1,
+              "engine must parse a Markdown table in a live Noty editor")
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        coordinator?.textViewDidChangeSelection(
+            Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+        let tableStart = (textView.string as NSString).range(of: "| 名称 |").location
+        var hasRenderedTableAttribute = false
+        if let storage = textView.textStorage {
+            storage.enumerateAttribute(.scrollableBlockFullRange,
+                                       in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+                if value != nil { hasRenderedTableAttribute = true }
+            }
+        }
+        check(tableStart != NSNotFound && hasRenderedTableAttribute,
+              "engine must apply rendered-table layout attributes to the live editor")
+
+        bridge.recount("中文")
+        check(bridge.matchCount == 1,
+              "Noty's find count must inspect the Markdown engine's document text")
+        bridge.findNext("已完成")
+        check((textView.string as NSString).substring(with: textView.selectedRange()) == "已完成",
+              "Noty's find navigation must select a match in the engine editor")
+
+        let bodyRange = (textView.string as NSString).range(of: "普通正文")
+        textView.setSelectedRange(NSRange(location: NSMaxRange(bodyRange), length: 0))
+        bridge.toggleTaskLine()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        check(note.value == "☐ 中文待办\n☑ 已完成\n☐ 普通正文\n\n| 名称 | 值 |\n|---|---|\n| 项目 | 一个 |",
+              "Noty's task shortcut must write back through the Markdown adapter")
+
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        textView.setMarkedText("zhongwen", selectedRange: NSRange(location: 8, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(textView.hasMarkedText(), "engine text view must preserve an active IME composition")
+        let markedRange = textView.markedRange()
+        hostingView.rootView = root
+        hostingView.layoutSubtreeIfNeeded()
+        check(textView.hasMarkedText() && textView.markedRange() == markedRange,
+              "SwiftUI refresh must not replace text while Chinese IME composition is active")
+        textView.unmarkText()
     }
 
-    private static func testCoordinatorStylesOnlyAfterCompletedTextChange() {
+    private static func testMarkdownListInputLayout() {
         _ = NSApplication.shared
-        let box = TextBox("")
-        let binding = Binding<String>(get: { box.value }, set: { box.value = $0 })
-        let parent = NoteTextView(text: binding,
-                                  ink: .textColor,
-                                  bridge: EditorBridge(),
-                                  autofocus: false,
-                                  fontSize: 13.5,
-                                  markdownEnabled: true)
-        let coordinator = NoteTextView.Coordinator(parent)
-        let tv = makeTaskTextView("")
-        tv.delegate = coordinator
-        coordinator.attach(to: tv)
-        guard let storage = tv.textStorage else {
-            check(false, "test text view must have text storage")
+        let note = TestNoteText("上一行")
+        let bridge = EditorBridge()
+        let binding = Binding<String>(get: { note.value }, set: { note.value = $0 })
+        let root = NoteTextView(text: binding, ink: .textColor, bridge: bridge,
+                                noteID: "markdown-list-input-test", autofocus: false,
+                                markdownEnabled: true)
+        let hostingView = NSHostingView(rootView: root)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 480, height: 300)
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        defer { window.close() }
+
+        guard let textView = findNativeTextView(in: hostingView) else {
+            check(false, "list typing test must mount the engine text view")
             return
         }
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        textView.insertNewline(nil)
+        textView.insertText("-", replacementRange: textView.selectedRange())
+        textView.insertText(" ", replacementRange: textView.selectedRange())
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        hostingView.layoutSubtreeIfNeeded()
 
-        let firstInput = "测试"
-        let inserted = NSRange(location: 0, length: (firstInput as NSString).length)
-        storage.replaceCharacters(in: NSRange(location: 0, length: 0), with: firstInput)
-        storage.addAttribute(.notyHidden, value: true, range: inserted)
-        tv.setSelectedRange(NSRange(location: inserted.length, length: 0))
+        let source = textView.string as NSString
+        let markerLocation = source.range(of: "- ", options: .backwards).location
+        check(markerLocation != NSNotFound,
+              "typing dash-space on a new line must preserve the Markdown list prefix")
+        guard markerLocation != NSNotFound,
+              let style = textView.textStorage?.attribute(.paragraphStyle,
+                                                         at: markerLocation,
+                                                         effectiveRange: nil) as? NSParagraphStyle else { return }
+        let font = Ink.body(13.5)
+        let baseLineHeight = ceil(font.ascender - font.descender + font.leading)
+        check(style.maximumLineHeight == 0 || style.maximumLineHeight <= baseLineHeight + 4,
+              "typing dash-space must not create an abnormally tall list line")
+        check(style.paragraphSpacing < baseLineHeight,
+              "typing dash-space must not add a paragraph gap larger than one text line")
+        check(style.firstLineHeadIndent >= 0 && style.firstLineHeadIndent <= 8,
+              "first-level list markers must remain near the note's writing edge")
+        let listLineRect = textView.firstRect(forCharacterRange: NSRange(location: markerLocation, length: 0),
+                                               actualRange: nil)
+        let previousLocation = max(0, markerLocation - 1)
+        let previousRect = textView.firstRect(forCharacterRange: NSRange(location: previousLocation, length: 0),
+                                               actualRange: nil)
+        check(abs(listLineRect.minY - previousRect.minY) < baseLineHeight * 3,
+              "dash-space caret must remain near the preceding line, without a large vertical jump")
+    }
 
-        coordinator.textViewDidChangeSelection(
-            Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
-        check(storage.attribute(.notyHidden, at: 0, effectiveRange: nil) != nil,
-              "selection changes during an edit must not style the unfinished TextKit state")
+    private static func testMarkdownTaskAndLatexRendering() {
+        _ = NSApplication.shared
+        let note = TestNoteText("")
+        let bridge = EditorBridge()
+        let binding = Binding<String>(get: { note.value }, set: { note.value = $0 })
+        let root = NoteTextView(text: binding, ink: .textColor, bridge: bridge,
+                                noteID: "markdown-task-latex-test", autofocus: false,
+                                markdownEnabled: true)
+        let hostingView = NSHostingView(rootView: root)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 480, height: 240)
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        defer { window.close() }
 
-        coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: tv))
-        check(storage.attribute(.notyHidden, at: 0, effectiveRange: nil) == nil,
-              "the completed text-change notification must reveal first-line input")
-        check(box.value == firstInput, "first-line input must reach the SwiftUI binding")
-        check(Note.derivedTitle(from: box.value) == firstInput,
-              "visible first-line input and the derived title must use the same source")
-
-        for token in ["\n", "第", "二", "行", "\n", "第", "三", "行"] {
-            let end = storage.length
-            storage.replaceCharacters(in: NSRange(location: end, length: 0), with: token)
-            tv.setSelectedRange(NSRange(location: storage.length, length: 0))
-            coordinator.textViewDidChangeSelection(
-                Notification(name: NSTextView.didChangeSelectionNotification, object: tv))
-            coordinator.textDidChange(
-                Notification(name: NSText.didChangeNotification, object: tv))
-        }
-        check(box.value == "测试\n第二行\n第三行",
-              "rapid early-line edits must all reach the SwiftUI binding")
-
-        guard let layout = tv.layoutManager, let container = tv.textContainer else {
-            check(false, "test text view must have a TextKit layout stack")
+        guard let textView = findNativeTextView(in: hostingView), let storage = textView.textStorage else {
+            check(false, "task and LaTeX rendering test must mount the editor")
             return
         }
-        layout.ensureLayout(for: container)
-        let visibleCharacters = NSRange(location: 0, length: storage.length)
-        let glyphs = layout.glyphRange(forCharacterRange: visibleCharacters,
-                                       actualCharacterRange: nil)
-        check(glyphs.length >= 8, "the first three lines must all generate glyphs")
-        for index in glyphs.location..<NSMaxRange(glyphs) {
-            check(!layout.propertyForGlyph(at: index).contains(.null),
-                  "early-line input glyphs must not retain the hidden-marker property")
+        textView.insertText("- [ ] 待办\n公式 $x^2$ 与 $\\alpha_1$",
+                            replacementRange: textView.selectedRange())
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        let originalLayout = textView.textLayoutManager
+        check(originalLayout != nil, "the Markdown editor must start with TextKit 2")
+        bridge.focusText()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        check(textView.textLayoutManager === originalLayout,
+              "focusing a note must preserve TextKit 2 and its checkbox/formula drawing fragments")
+        guard let layout = textView.textLayoutManager,
+              let document = layout.textContentManager?.documentRange else { return }
+        check(layout.textLayoutFragment(for: document.location) is MarkdownTextLayoutFragment,
+              "a focused editor must retain the engine's custom drawing fragment")
+        check(textView.selectedRange() == NSRange(location: textView.string.utf16.count, length: 0),
+              "focusing a rendered task note must still place the caret at the document end")
+        let taskRange = (textView.string as NSString).range(of: "[ ]")
+        check(taskRange.location != NSNotFound
+              && storage.attribute(.taskCheckbox, at: taskRange.location, effectiveRange: nil) as? Bool == false,
+              "an unchecked Markdown task must retain its checkbox drawing attribute")
+        if let paragraph = storage.attribute(.paragraphStyle, at: taskRange.location,
+                                             effectiveRange: nil) as? NSParagraphStyle {
+            let font = (textView as? NativeTextView)?.baseFont ?? NSFont.systemFont(ofSize: 13.5)
+            let prefixWidth = HeadingHelpers.textWidth("- ", font: font)
+            let contentX = paragraph.firstLineHeadIndent + prefixWidth
+            let boxX = TaskCheckboxGeometry.boxX(contentX: contentX,
+                                                 size: TaskCheckboxGeometry.size(for: font))
+            check(boxX >= 0, "compact list indents must not clip the checkbox's left edge")
+            check(abs(paragraph.headIndent - contentX) < 0.5,
+                  "wrapped task text must align with the first line after reserving checkbox room (first=\(contentX), wrapped=\(paragraph.headIndent))")
         }
+        let formulaRange = (textView.string as NSString).range(of: "x^2")
+        let renderedFormula = formulaRange.location == NSNotFound ? nil
+            : storage.attribute(.latexImage, at: formulaRange.location, effectiveRange: nil) as? NSImage
+        check(renderedFormula != nil && (renderedFormula?.size.width ?? 0) > 0,
+              "inline $...$ math must produce a visible formula image in Noty")
+        let renderer = NotyLatexRenderer()
+        if let formula = renderer.render(latex: "x^2", fontSize: 13.5, theme: .default) {
+            check(formula.baselineOffset >= 0 && formula.baselineOffset < formula.size.height,
+                  "a formula's bottom must extend below its baseline rather than float above the text")
+        } else {
+            check(false, "a basic formula must render for the baseline regression check")
+        }
+        check(renderer.render(latex: #"\unknown{x}"#, fontSize: 13.5, theme: .default) == nil,
+              "unsupported TeX must preserve its source instead of dropping unknown commands")
+        check(renderer.render(latex: "x^{ab}", fontSize: 13.5, theme: .default) == nil,
+              "unsupported superscripts must not silently become ordinary baseline text")
+    }
+
+    private static func testEditorBridgeWaitsForEngineMount() {
+        let bridge = EditorBridge()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        let probe = NSHostingView(rootView: EditorBridgeProbe(
+            bridge: bridge, noteID: "delayed-mount", autofocus: false,
+            textDirection: .automatic))
+        probe.frame = NSRect(x: 0, y: 0, width: 4, height: 4)
+        root.addSubview(probe)
+        let window = NSWindow(contentRect: root.frame, styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        root.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+        check(bridge.textView == nil, "the delayed-mount fixture must start without an engine")
+
+        let engine = NSHostingView(rootView: NativeTextViewWrapper(
+            text: .constant("late-mounted editor"), documentId: "delayed-mount"))
+        engine.frame = root.bounds
+        root.addSubview(engine)
+        root.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(bridge.textView != nil && bridge.textView === findNativeTextView(in: engine),
+              "the bridge must connect when the engine mounts after its first update")
+        check(bridge.noteID == "delayed-mount", "a delayed connection must retain its target note identity")
+        window.close()
+    }
+
+    private static func findNativeTextView(in view: NSView) -> NSTextView? {
+        if let scrollView = view as? NSScrollView, let textView = scrollView.nativeTextView {
+            return textView
+        }
+        for child in view.subviews {
+            if let found = findNativeTextView(in: child) { return found }
+        }
+        return nil
     }
 
     private static func testScopedMarkdownAndTasks() {
@@ -432,6 +759,18 @@ struct EditorStyleEngineTests {
               "Markdown markers outside the caret line must stay hidden")
     }
 
+    private static func testMarkdownTaskNormalization() {
+        let source = "- [ ] open\n- [x] done\n* [X]\nplain"
+        let selection = NSRange(location: (source as NSString).length, length: 0)
+        let normalized = Tasks.normalizedForEditor(source, selection: selection)
+        check(normalized.text == "☐ open\n☑ done\n☑ \nplain",
+              "Markdown task prefixes must normalize to the editor checkbox form")
+        check(normalized.selection?.location == (normalized.text as NSString).length,
+              "normalizing task prefixes must preserve a caret at the end")
+        check(Tasks.fromMarkdown("- [ ]") == "☐ ",
+              "a task without body text must still normalize")
+    }
+
     private static func testMarkdownCanBeRemovedIncrementally() {
         let source = "**bold**\nplain"
         let text = source as NSString
@@ -477,8 +816,8 @@ struct EditorStyleEngineTests {
 
         _ = apply(to: tv, ranges: [line], revealing: line, markdown: true)
         check(storage.attribute(.notyHidden, at: text.range(of: "github").location,
-                                effectiveRange: nil) == nil,
-              "the caret line must reveal the URL so it can be edited")
+                                effectiveRange: nil) != nil,
+              "live Markdown rendering must keep link syntax hidden on the caret line")
 
         // A note is text, and text can name any scheme. Only the three we open
         // ever become clickable.
@@ -539,8 +878,8 @@ struct EditorStyleEngineTests {
         check(!note.hasCustomTitle, "default note should not have custom title")
 
         note.body = "First line of body\nSecond line"
-        check(note.displayTitle == "First line of body", "note without custom title should derive title from first line")
-        check(note.preview == "Second line", "note without custom title should skip first line in preview")
+        check(note.displayTitle == "New note", "body edits must not create a second title")
+        check(note.preview == "First line of body Second line", "preview must include the entire independent body")
 
         note.title = "Explicit Custom Title"
         check(note.hasCustomTitle, "note with non-empty title should have custom title")
@@ -552,11 +891,132 @@ struct EditorStyleEngineTests {
         check(singleLineNote.hasCustomTitle, "single-line note should have custom title")
         check(singleLineNote.preview == "Only one line of body", "single-line note with custom title must show body in preview")
 
-        // Clearing custom title restores derived title
+        // Clearing the title leaves an untitled card with all body text intact.
         note.title = ""
         check(!note.hasCustomTitle, "cleared title should not be marked as custom")
-        check(note.displayTitle == "First line of body", "clearing title must restore auto-derived title")
-        check(note.preview == "Second line", "clearing title must restore preview skipping first line")
+        check(note.displayTitle == "New note", "clearing title must not derive it from body")
+        check(note.preview == "First line of body Second line", "clearing title must not hide body text in the preview")
+    }
+
+    private static func testIndependentTitleMigration() {
+        var derived = Note(body: "# Herdr 快捷键速查表\n\n前缀键 Ctrl+B\n\n## 基础\n正文")
+        derived.separateLegacyTitle()
+        check(derived.title == "Herdr 快捷键速查表", "legacy heading must become the independent title")
+        check(derived.body == "前缀键 Ctrl+B\n\n## 基础\n正文", "migration must remove only the first title and retain section headings")
+        let converted = derived
+        derived.separateLegacyTitle()
+        check(derived == converted, "migration must be idempotent once the body begins with unrelated content")
+        var duplicate = Note(title: "标题😀", body: "\n# 标题😀\r\n\r\n保留正文")
+        duplicate.separateLegacyTitle()
+        check(duplicate.title == "标题😀" && duplicate.body == "保留正文", "matching custom title must be deduplicated across UTF-16 and CRLF")
+        var different = Note(title: "我的标题", body: "## 章节\n正文")
+        different.separateLegacyTitle()
+        check(different.body == "## 章节\n正文", "an unrelated leading section must not be deleted")
+        var tasks = Note(body: "☐ 保留这个任务\n☐ 另一个任务")
+        tasks.separateLegacyTitle()
+        check(tasks.body == "☐ 保留这个任务\n☐ 另一个任务", "migration must not discard a leading task")
+        let longTitle = String(repeating: "长标题", count: 30)
+        var truncated = Note(title: Note.derivedTitle(from: longTitle), body: longTitle + "\n\n正文")
+        truncated.separateLegacyTitle()
+        check(truncated.title == longTitle && truncated.body == "正文", "migration must preserve the complete text of a formerly truncated title")
+        let pasted = Note.splitDocumentTitle(title: "", body: "# 粘贴的标题\n\n正文\n## 小节")
+        check(pasted.title == "粘贴的标题" && pasted.body == "正文\n## 小节", "pasted document titles must move to the top field")
+        let exported = Transfer.markdownBody(Note(title: "独立标题", body: "第一段正文\n☐ 待办"))
+        check(exported == "# 独立标题\n\n第一段正文\n- [ ] 待办", "Markdown export must include the independent title and preserve first body paragraph")
+    }
+
+    private static func testTitleMigrationBackup() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("noty-title-tests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let original = Note(title: "旧标题", body: "# 旧标题\n\n正文😀", color: 3,
+                                created: Date(timeIntervalSince1970: 1),
+                                modified: Date(timeIntervalSince1970: 2), archived: true, pinned: true)
+            let store = Store(dbURL: directory.appendingPathComponent("notes.db"))
+            check(store.upsert(original), "migration fixture must persist")
+            let backupURL = directory.appendingPathComponent("backup.db")
+            try store.backup(to: backupURL)
+            var migrated = original
+            migrated.separateLegacyTitle()
+            check(store.upsertAtomically([migrated]), "title migration must commit as a transaction")
+            check(store.load() == [migrated], "live database must preserve metadata alongside the migrated title and body")
+            let backup = Store(dbURL: backupURL)
+            check(backup.load() == [original], "database backup must retain the original encrypted body and title")
+        } catch { check(false, "title migration backup test failed: \(error)") }
+    }
+
+    private static func testMarkdownTables() {
+        let source = "前缀键 `Ctrl+B`\n\n## 基础\n| 动作 | 按键 |\n|--|--|\n| 帮助 / 快捷键列表 | `prefix+?` |\n| 分离客户端（后台继续运行） | `prefix+d` |\n| 重新连接 | 终端运行 `herdr` |\n| 切换侧边栏 | `prefix+b` |\n\n表格之后的正文"
+        let text = source as NSString
+        let tables = MarkdownTable.parse(text)
+        check(tables.count == 1 && tables[0].rows.count == 4, "screenshot table with short separator rules must parse")
+        check(MarkdownTable.cells(in: "| `a|b` | a\\|b |") == ["`a|b`", "a\\|b"], "escaped pipes and code pipes must stay within their cell")
+        check(MarkdownTable.parse("```md\n| a | b |\n|---|---|\n```" as NSString).isEmpty,
+              "fenced examples must not render as tables")
+        check(MarkdownTable.parse("a | b\n:--- | ---:\nx | y" as NSString).first?.alignments == [.left, .right],
+              "optional outer pipes and column alignments must be supported")
+        let tv = makeTaskTextView(source)
+        let selection = NSRange(location: text.length, length: 0)
+        tv.setSelectedRange(selection)
+        _ = apply(to: tv, ranges: [NSRange(location: 0, length: text.length)], revealing: nil, markdown: true)
+        guard let storage = tv.textStorage, let table = tables.first,
+              let row = storage.attribute(.notyTableRow, at: table.header.range.location, effectiveRange: nil) as? MarkdownTableRow else {
+            check(false, "table header must carry a row drawing decoration")
+            return
+        }
+        check(row.cells.map(\.string) == ["动作", "按键"], "header drawing must not include pipe syntax")
+        let bodyRow = storage.attribute(.notyTableRow, at: table.rows[0].range.location, effectiveRange: nil) as? MarkdownTableRow
+        check(bodyRow?.cells[1].string == "prefix+?", "inline backticks must disappear from rendered cells")
+        check(tv.string == source && tv.selectedRange() == selection, "table styling must preserve source text and selection")
+        tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+        let headerGlyph = tv.layoutManager!.glyphIndexForCharacter(at: table.header.range.location)
+        let frame = tv.layoutManager!.lineFragmentRect(forGlyphAt: headerGlyph, effectiveRange: nil)
+        check(frame.height >= row.height - 1, "TextKit must reserve row height for the table drawing")
+        let local = text.lineRange(for: text.range(of: "后台"))
+        let restyled = apply(to: tv, ranges: [local], revealing: nil, markdown: true)
+        check(restyled == [table.range], "editing a cell must restyle its table as a block")
+        tv.editingTable = table.range
+        _ = apply(to: tv, ranges: [local], revealing: local, markdown: true)
+        check(storage.attribute(.notyTableRow, at: table.header.range.location, effectiveRange: nil) == nil,
+              "explicit table editing must reveal source rather than overlay a row")
+        check(storage.attribute(.notyHidden, at: table.header.range.location, effectiveRange: nil) == nil,
+              "table editing must reveal its pipe syntax")
+        tv.editingTable = nil
+        _ = apply(to: tv, ranges: [local], revealing: nil, markdown: true)
+        _ = apply(to: tv, ranges: [local], revealing: nil, markdown: false)
+        check(storage.attribute(.notyTableRow, at: table.header.range.location, effectiveRange: nil) == nil,
+              "turning Markdown off must clear all table decorations")
+        check(tv.string == source, "source must survive rendering, editing, and Markdown toggling")
+
+        // Removing the separator invalidates a table. Previously decorated
+        // paragraphs must all return to normal editable text.
+        let broken = makeTaskTextView(source)
+        _ = apply(to: broken, ranges: [NSRange(location: 0, length: text.length)], revealing: nil, markdown: true)
+        broken.textStorage?.replaceCharacters(in: table.separator, with: "not a separator\n")
+        let changed = (broken.string as NSString).lineRange(for: NSRange(location: table.separator.location, length: 0))
+        _ = apply(to: broken, ranges: [changed], revealing: nil, markdown: true)
+        check(broken.textStorage?.attribute(.notyTableRow, at: table.header.range.location, effectiveRange: nil) == nil,
+              "deleting separator syntax must clear the old table header decoration")
+
+        let narrow = makeTaskTextView(source)
+        narrow.textContainer?.size.width = 240
+        _ = apply(to: narrow, ranges: [NSRange(location: 0, length: text.length)], revealing: nil, markdown: true)
+        let narrowRow = narrow.textStorage?.attribute(.notyTableRow, at: table.rows[1].range.location, effectiveRange: nil) as? MarkdownTableRow
+        check((narrowRow?.widths.reduce(0, +) ?? 1_000) <= 240,
+              "tables must fit narrower note widths")
+        check((narrowRow?.height ?? 0) > (bodyRow?.height ?? 0),
+              "long Chinese cells must wrap and increase the row height on narrow cards")
+
+        _ = apply(to: tv, ranges: [NSRange(location: 0, length: text.length)], revealing: nil, markdown: true)
+        if let output = ProcessInfo.processInfo.environment["NOTY_TABLE_PREVIEW"] {
+            tv.drawsBackground = true
+            tv.backgroundColor = NSColor(calibratedRed: 0.80, green: 0.88, blue: 0.98, alpha: 1)
+            if let bitmap = tv.bitmapImageRepForCachingDisplay(in: tv.bounds) {
+                tv.cacheDisplay(in: tv.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: output))
+            }
+        }
     }
 
     private static func makeTextView(_ source: String) -> NSTextView {

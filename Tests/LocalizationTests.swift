@@ -119,6 +119,7 @@ enum LocalizationTests {
         "size.small", "size.medium", "size.large", "size.extra_large",
         "size.huge", "size.default", "width.narrow", "width.standard",
         "width.wide", "width.very_wide",
+        "slash.table", "slash.code", "slash.task", "slash.formula", "slash.link",
     ]
 
     private static func strings(at url: URL) -> [String: String]? {
@@ -159,7 +160,9 @@ enum LocalizationTests {
                                                             includingPropertiesForKeys: nil) else {
             return []
         }
-        let pattern = #"L10n\.(?:text|format|plural)\(\s*\"([^\"]+)\""#
+        // Only complete literal arguments belong here. Concatenated keys such
+        // as "slash." + id are covered by dynamicKeys, not the prefix alone.
+        let pattern = #"L10n\.(?:text|format|plural)\(\s*\"([^\"]+)\"\s*(?=[,)])"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         var keys = Set<String>()
         for file in files where file.pathExtension == "swift" {

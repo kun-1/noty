@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        NotyDiag.reset()
         buildMainMenu()
 
         deckManager = DeckManager()
@@ -13,7 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UndoToast.shared.start()
 
         HotKeys.shared.register(
-            newNote: { [weak self] in self?.newNote() },
+            newNote:  { [weak self] in self?.newNote() },
+            browse:   { [weak self] in self?.openRecentNote() },
             allNotes: { [weak self] in self?.openAllNotes() },
             archive:  { [weak self] in self?.openArchive() },
             capture:  { QuickCapture.shared.toggle() }
@@ -36,9 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func newNote() {
         let note = NoteStore.shared.create()
-        deckManager.focused?.expand(note.id)
+        deckManager.focused?.expand(note.id, focusTitle: true)
     }
 
+    @objc func openRecentNote() { deckManager.focused?.openMostRecent() }
     @objc func openAllNotes() { LibraryWindow.shared.show(mode: .all) }
     @objc func quickCapture() { QuickCapture.shared.toggle() }
 
@@ -220,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: L10n.text("menu.check_for_updates"), action: #selector(checkForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         let newNoteItem = appMenu.addItem(withTitle: L10n.text("menu.new_note"), action: #selector(newNote), keyEquivalent: "n")
+        let browseItem = appMenu.addItem(withTitle: L10n.text("menu.open_recent"), action: #selector(openRecentNote), keyEquivalent: "k")
         let allNotesItem = appMenu.addItem(withTitle: L10n.text("menu.all_notes"), action: #selector(openAllNotes), keyEquivalent: "a")
         let archiveItem = appMenu.addItem(withTitle: L10n.text("menu.archive"), action: #selector(openArchive), keyEquivalent: "l")
         appMenu.addItem(.separator())
@@ -234,9 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L10n.text("menu.hide"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: L10n.text("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        // The three global shortcuts already carry ⌥; mirror that here so the menu
-        // items do not shadow ⌘N / ⌘A / ⌘L inside text fields.
-        for item in [newNoteItem, allNotesItem, archiveItem] {
+        // The four global shortcuts already carry ⌥; mirror that here so the menu
+        // items do not shadow the bare ⌘ key inside text fields (e.g. ⌘N types).
+        for item in [newNoteItem, browseItem, allNotesItem, archiveItem] {
             item.keyEquivalentModifierMask = [.command, .option]
         }
         for item in appMenu.items where item.action != nil

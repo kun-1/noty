@@ -96,7 +96,26 @@ final class Store {
 
     // MARK: Writes
 
-    func upsert(_ n: Note) {
+    func backup(to url: URL) throws {
+        var destination: OpaquePointer?
+        guard sqlite3_open(url.path, &destination) == SQLITE_OK, let destination else {
+            if let destination { sqlite3_close(destination) }
+            throw NSError(domain: "Noty.DatabaseBackup", code: 1)
+        }
+        defer { sqlite3_close(destination) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        guard let backup = sqlite3_backup_init(destination, "main", db, "main") else {
+            throw NSError(domain: "Noty.DatabaseBackup", code: 2)
+        }
+        let result = sqlite3_backup_step(backup, -1)
+        let finish = sqlite3_backup_finish(backup)
+        guard result == SQLITE_DONE, finish == SQLITE_OK else {
+            throw NSError(domain: "Noty.DatabaseBackup", code: Int(result))
+        }
+    }
+
+    @discardableResult
+    func upsert(_ n: Note) -> Bool {
         let sql = """
         INSERT INTO notes (id,title,body,color,created,modified,archived,sort_order,pinned,text_direction)
         VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -107,7 +126,7 @@ final class Store {
           text_direction=excluded.text_direction;
         """
         var st: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(st) }
         let sealed = Crypto.seal(n.body)
         sqlite3_bind_text(st, 1, n.id, -1, SQLITE_TRANSIENT)
@@ -124,7 +143,24 @@ final class Store {
         sqlite3_bind_text(st, 10, n.textDirection.rawValue, -1, SQLITE_TRANSIENT)
         if sqlite3_step(st) != SQLITE_DONE {
             NSLog("Noty: upsert failed — \(String(cString: sqlite3_errmsg(db)))")
+            return false
         }
+        return true
+    }
+
+    func upsertAtomically(_ notes: [Note]) -> Bool {
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else { return false }
+        for note in notes {
+            guard upsert(note) else {
+                _ = sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+                return false
+            }
+        }
+        guard sqlite3_exec(db, "COMMIT;", nil, nil, nil) == SQLITE_OK else {
+            _ = sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+            return false
+        }
+        return true
     }
 
     func delete(id: String) {

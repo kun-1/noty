@@ -1,352 +1,216 @@
-# Noty
+<p align="center">
+  <img src="site/icon.png" width="96" alt="Noty 图标">
+</p>
 
-Sticky notes that live at the edge of your screen. A native macOS app in Swift,
-SwiftUI and AppKit.
+<h1 align="center">Noty</h1>
+<p align="center"><strong>把正在想的事，留在屏幕边上。</strong></p>
+<p align="center">macOS 原生便签 · 中文写作 · Markdown · 本地保存</p>
+<p align="center">
+  <a href="https://github.com/kun-1/noty"><img src="https://img.shields.io/badge/macOS-15%2B-333333?logo=apple" alt="macOS 15 及以上"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7C9473" alt="MIT 许可证"></a>
+  <a href="https://github.com/aimen08/noty"><img src="https://img.shields.io/badge/fork%20of-aimen08%2Fnoty-9A8468" alt="Fork 自 aimen08/noty"></a>
+</p>
 
-No dock icon, no window to manage. Slide the pointer to the right edge and the
-deck fans out.
+看课程时记一个问题，写代码时留一段片段，开会时列几件待办。把鼠标移到屏幕边缘，打开一张便签，写完再回到手边的事。
 
-**[noty-sepia.vercel.app](https://noty-sepia.vercel.app)** ·
-**[Download the latest DMG](https://github.com/aimen08/noty/releases/latest/download/Noty.dmg)**
+Noty 用 Swift、SwiftUI 和 AppKit 构建。不占用 Dock，便签平时收在屏幕边缘，需要时展开，也可以拖出来悬浮或固定。
 
-![Noty in use: the deck fans out from the screen edge, a checklist is pulled open, two tasks are ticked off, and the note is dismissed by clicking away](demo.gif)
+这里是 [kun-1 维护的分支](https://github.com/kun-1/noty)，基于 [Aymen Hamza 的 Noty](https://github.com/aimen08/noty)。这个分支重点改进中文写作、Markdown 编辑，以及从随手记录到保存为文件的使用体验。
 
-| At rest | Fanned | A note pulled open |
-|---|---|---|
-| ![The deck at rest: a thin pill of coloured dashes on the screen edge](screenshots/rest.png) | ![The deck fanned into shingled paper tabs](screenshots/fan.png) | ![A note pulled clear of the deck, carrying its tab down the left side](screenshots/open.png) |
+[开始使用](#开始使用) · [这个分支的特色](#这个分支的特色) · [快捷键](#常用快捷键) · [构建与安装](#构建与安装) · [许可与致谢](#许可与致谢)
 
-## Three states, one movement
+## 这个分支的特色
 
-| State | What you see | Trigger |
-|---|---|---|
-| **Rest** | A 12 pt pill on the screen edge — one coloured dash per note | idle |
-| **Fan** | Notes shingle down the edge 45 ms apart as vertical tabs, each keeping its colour and carrying its label turned on its side | pointer enters the pill |
-| **Expanded** | The note slides clear of the deck at full size, level with its own tab, which stays visible behind it | click a tab |
+| 改进 | 实际用起来有什么变化 |
+| --- | --- |
+| **独立标题** | 新建便签先写标题，按回车进入正文。修改正文不会改变卡片名称。 |
+| **中文界面与字体预览** | 支持简体中文、英文和跟随系统；选字体时可以直接比较中文、英文与数字样例。 |
+| **三档排版** | 标准、宽松、紧凑，配合独立的字体和字号设置，调整阅读密度。 |
+| **`/` 快速插入** | 在空行输入 `/`，选择表格、代码块、待办、公式或链接；继续输入名称可筛选。 |
+| **表格内直接编辑** | 点击单元格开始输入，编辑时仍保留表格网格；用 Tab 在单元格之间移动。 |
+| **保存为 Markdown** | 卡片底部的“保存”可将当前便签另存为 `.md`，包含标题、待办和表格，便签仍留在 Noty。 |
+| **柔和纸色** | 暖白、蓝灰、鼠尾草绿、浅赭黄四种纸色，搭配较柔和的正文颜色。 |
+| **键盘打开与切换** | 按 `⌘K` 打开最近的便签，在卡片中按 `⌃J` / `⌃K` 切换，普通方向键继续用于正文编辑。 |
 
-The deck shows **five notes at a time** and puts the rest behind a `+N` tab, which
-opens the full list in a scrolling deck. A `+` button sits in the bottom corner
-while the deck is open.
+保留原版的屏幕边缘卡组、快速记录、悬浮与固定、归档、搜索、多显示器和导入导出功能。
 
-Tabs **shingle**: each one is full height but sits only a strip below the one
-before, lapping over it like a roof tile. That is what keeps the deck to roughly
-half the screen height instead of running its full length. The strip is sized to
-the longest title currently on the deck, so labels read in full and ellipsise
-cleanly rather than being clipped mid-word.
+## 开始使用
 
-The fan is only 56 pt wide, so the deck covers almost none of what is behind it.
+### 1. 打开一张便签
 
-### Two deck styles
+启动后，将鼠标移到屏幕边缘的便签标记，卡组会展开。点击标签打开便签；点击 `+` 或按 `⌥⌘N` 新建。
 
-Right-click the pill → **Deck style**:
+也可以直接按 `⌘K` 打开最近使用的便签。
 
-| | |
-|---|---|
-| **Labelled tabs** | Full-size tabs carrying their titles — the default |
-| **Colour chips** | Colour only, no labels; the deck shrinks to a row of chips |
+先写标题，再按回车进入正文。写完按 `Esc` 收起；正文会自动保存，不需要每次手动保存。
 
-The open note carries its own tab along as a left gutter, separated by a dashed
-rule, so it reads as growing out of the deck rather than floating beside it.
+想让便签一直留在眼前，点击固定图标或按 `⌘P`。也可以抓住打开卡片的侧边标签，将它拖到桌面的其他位置。
 
-**Deck size** scales every metric off one multiplier — tab width, the lap between
-tabs, the label type, the chips and the resting pill — so the deck grows without
-drifting out of proportion with itself. Settings → Deck → *Size* (70–180%), or
-right-click the pill → *Deck size* for the four presets.
+### 2. 用 `/` 插入内容
 
-**Keep deck open** makes the fan the resting state instead of the pill, so the
-tabs and their labels stay on the edge without being hovered first. Off by
-default; notes still open, close and idle away exactly as before.
+在正文空行输入 `/`，用方向键选择并按回车，也可以直接点击。输入命令名称或别名可缩小范围。
 
-## Automation
+| 输入示例 | 插入内容 | 插入后从哪里开始写 |
+| --- | --- | --- |
+| `/table` 或 `/表格` | Markdown 表格 | 第一个正文单元格 |
+| `/code` 或 `/代码` | 代码块 | 先输入可选的语言名，再按回车写代码 |
+| `/task` 或 `/任务` | 待办 | 直接写任务，点击方框完成 |
+| `/math` 或 `/公式` | 公式块 | 编辑示例公式 |
+| `/link` 或 `/链接` | Markdown 链接 | 先写链接文字，再填写地址 |
 
-Noty registers the `noty://` URL scheme, so Shortcuts, Raycast, Alfred or a
-terminal can talk to it:
+删除 `/` 可取消插入菜单。`Esc` 始终收起整张卡片。代码块、公式内部及源码编辑模式下不会触发 `/` 菜单。
 
-```sh
-open "noty://new?text=Buy%20milk"   # create a note with this text
-open "noty://capture"               # open the quick-capture box
-open "noty://all"                   # the All Notes window
-open "noty://settings"              # Settings
+### 3. 写一点有结构的内容
+
+正文支持标题、粗体、斜体、引用、列表、链接、代码块、待办和表格。Markdown 标记会在编辑器中按上下文显示或隐藏，保存和导出时仍保留文本结构。
+
+例如，一张课程便签可以这样写：
+
+```markdown
+## 今天要弄懂的问题
+
+- [ ] 看完这一节
+- [ ] 用自己的话解释一遍
+- [x] 记下需要回看的位置
+
+| 概念 | 我的理解 |
+| --- | --- |
+| 反馈 | 用结果调整下一次行动 |
+
+> 先留下问题，再慢慢补全答案。
 ```
 
-The text only ever becomes note content — nothing in a URL is executed.
+待办行按回车继续下一项，在空任务上再按回车结束列表。表格支持 Tab / Shift+Tab 切换单元格，在最后一格按 Tab 添加一行；`⌘Return` 离开表格。
 
-## Shortcuts
+公式使用离线的轻量渲染，支持部分常见符号和上下标。复杂或不支持的 TeX 会保留源码，当前不提供完整 LaTeX 排版。
 
-All of these are listed in Settings (`⌘,`), and the first four can be rebound
-there. Global ones are registered through the Carbon hotkey API, so **no
-Accessibility permission is required**:
+### 4. 随手记，再整理
 
-| | |
-|---|---|
-| `⌥⌘N` | new note (opens it straight away) |
-| `⇧⌘Space` | quick capture — jot without opening the editor |
-| `⌥⌘A` | All Notes |
-| `⌥⌘L` | the Archive window |
+按 `⇧⌘Space` 打开快速记录框。输入内容后按回车保存，`⇧Return` 换行，`Esc` 取消。可以新建便签，也可以追加到已有便签。
 
-Inside a note:
+按 `⌥⌘A` 打开“所有便签”，按标题或正文搜索。暂时用不到的便签可以归档，需要时再恢复。
 
-| | |
-|---|---|
-| `Esc` | close the note, back to the tabs (or dismiss the find bar) |
-| `⌘F` | find in note |
-| `⌘.` | cycle its colour |
-| `⌘T` | turn the current line into a task, or strip the checkbox off |
-| `⌘⌫` | delete, with ten seconds to undo |
-| `⇧⌘A` | archive the note you are looking at |
-| — | every shortcut here can be rebound in Settings |
-| `⌘P` | pin the note so it stays open |
-| `⌃+` / `⌃-` | bigger / smaller note text |
+### 5. 把便签放进自己的文件夹
 
-Standard editing (`⌘C` / `⌘V` / `⌘Z` / `⌘A`) works everywhere — the app builds a
-main menu at launch purely so those key equivalents dispatch, even though an
-accessory app draws no menu bar.
+点击卡片底部的“保存”，选择位置，即可得到 UTF-8 编码的 `.md` 文件。默认文件名来自标题，下一次保存会记住上次选择的文件夹。
 
-## Checkbox tasks
+自动保存负责保留 Noty 内的内容；“保存”负责生成一份独立文件。再次修改便签后，需要重新保存，外部文件才会更新。
 
-Any line can be a task. `⌘T` (or the checklist button in a note's header) puts a
-checkbox on the current line; **click the box to tick it off** and the line is
-struck through and dimmed. Return carries the list on to the next task, and
-Return on an empty task ends the list.
+批量导出支持 Markdown、纯文本、合并文档，以及保留颜色、归档状态和日期的 `.stickies` 归档。导入支持 `.md`、`.txt` 和 `.stickies`。导出文件未加密，请按自己的需要保管。
 
-Tasks live inline in the note body as `☐` / `☑` prefixes, so a note stays plain
-text. Markdown export writes them as standard `- [ ]` / `- [x]` task syntax and
-import reads that back. All Notes shows a `done/total` count per note.
+## 常用快捷键
 
-## Everything else
+以下是默认设置；可重绑定的项目在“设置 → 快捷键”中调整。
 
-- **Archived, not deleted.** Archiving pulls a note out of the deck but keeps it
-  in All Notes → Archive, restorable at any time.
-- **Quick capture** (`⇧⌘Space`) — a small floating box from anywhere: type,
-  hit `↩`, and it becomes a note in the deck without opening the editor.
-  `⇧↩` for a new line, `esc` to cancel, click away to dismiss. A row of
-  chips picks the destination — a fresh note, or appended to the end of an
-  existing one (`⌘1` for new, `⌘2`… for the tabs); the box's paper colour
-  previews where the text will land.
-- **All Notes** (`⌥⌘A`) — one window, search across every note body and title,
-  with an editable detail pane.
-- **Bidirectional text** — each note can follow its content automatically or be
-  forced left-to-right or right-to-left from the direction menu in its header.
-  The choice also applies in the All Notes editor and survives archive exports.
-- **Multi-display & relocation** — show the deck on all displays, only the main
-  screen, or a specific monitor. Hold `⌥ Option` and drag the pill to dock it to
-  any edge, height, or display. Displays are tracked by `CGDirectDisplayID`, so
-  hot-plugging rebuilds the decks with graceful fallback.
-- **Over full-screen apps** — right-click the pill → *Show over full-screen apps*.
-  This raises the panel to `.statusBar` level; `.floating` alone does not draw
-  over a full-screen space.
-- **Autosave** 250 ms after you stop typing, and again on close.
-- **Settings** (`⌘,`, the cog under the deck's `+`, or right-click the pill) —
-  four tabs. *Shortcuts* rebinds all twelve. *Deck* covers style, size, which
-  display carries it, the edge, how far from it the pointer wakes the deck, and
-  whether the tabs stay out. *Notes* has the face, text size, note size and
-  Markdown. *Updates* shows the version, when it last checked, and checks now.
-  Everything applies immediately.
-- **Open on hover.** Off by default: turn it on and resting the pointer on a tab
-  opens that note without a click.
-- **Tab preview on hover.** Rest on any tab to peek at a flyout card showing its
-  title, checklist progress and content snippet without opening the full note.
-  Turning on open-on-hover replaces it — the note itself opens instead.
-- **Markdown as you type.** `# headings`, `**bold**`, `*italic*`, `` `code` ``,
-  `~~struck~~`, `> quotes`, `- bullets` and `[links](https://example.com)` are
-  styled in place. Markers are hidden on every line but the one the caret is on,
-  which shows them dimmed so they can still be edited — the stored text is
-  exactly what you typed and exports unchanged.
-- **⌘-click a link to open it.** A plain click still places the caret, since a
-  note is a thing you edit first. Only `http`, `https` and `mailto` are ever
-  made clickable; anything else is styled and inert, so an imported note can
-  never turn into a launcher.
-- **Drag to reorder.** Drag a tab up or down and the others step aside to show
-  where it will land.
-- **Pull a note anywhere.** Grab the open note by its tab-gutter and drag it
-  off the deck — it becomes a floating sticky wherever you drop it, draggable
-  by its header, across displays, and resizable from any edge or corner. It
-  remembers the size you stretch it to. Idle a minute and it tucks itself back to
-  the edge, exactly like a note on the deck. Unpinned it stacks like any
-  window — other windows can cover it; pin it and it stays on top and never
-  tucks. One floats
-  at a time — pulling out a second tucks the first.
-- **Hide the deck completely.** Settings → Deck: nothing shows at rest — no
-  pill, no dashes. The edge strip still wakes the tabs on hover. Off by
-  default.
-- **Pin a note to keep it open.** The pin in a note's header (or `⌘P`) stops it
-  being dismissed by anything you did not aim at it — clicking away in another
-  app, or leaving it idle. Esc and Close still close it. Pinned tabs carry a dot,
-  and the pin is remembered.
-- **Closing a note steps back to the deck.** Esc, Close, archiving or deleting
-  leaves the tabs where they were; only moving away from the edge puts the deck
-  back to sleep. Clicking in another app dismisses the whole thing.
-- **Tidies itself away.** A fan left untouched collapses after 4 seconds; an open
-  note after a minute idle.
-- **Export** — Markdown (one `.md` per note), plain text (one `.txt` per note),
-  a single document, or a `.stickies` archive that preserves colours, archived
-  state and dates. **Import** reads `.stickies` back, and will also take loose
-  `.md` / `.txt` files.
-- Right-click the pill for the full menu: new note, windows, edge side, launch at
-  login, export, import, quit.
+| 快捷键 | 用途 |
+| --- | --- |
+| `⌥⌘N` | 新建便签 |
+| `⌘K` | 打开最近使用的便签 |
+| `⇧⌘Space` | 快速记录 |
+| `⌥⌘A` | 所有便签 |
+| `⌥⌘L` | 归档窗口 |
+| `Esc` | 收起当前卡片 |
+| `⌃J` / `⌃K` | 切换到较新 / 较旧的便签 |
+| `⌘F` | 在当前便签中查找 |
+| `⌘T` | 将当前行切换为待办 |
+| `⌘P` | 固定 / 取消固定 |
+| `⌘.` | 切换纸色 |
+| `⇧⌘A` | 归档当前便签 |
+| `⌘⌫` | 删除当前便签，10 秒内可撤销 |
+| `⌃+` / `⌃-` | 放大 / 缩小正文 |
+| `⌘,` | 打开设置 |
 
-## Your notes stay on your Mac
+`⌘` = Command，`⌥` = Option，`⌃` = Control，`⇧` = Shift。普通复制、粘贴、撤销和全选沿用 macOS 快捷键。
 
-- Local SQLite database in `~/Library/Application Support/Noty/`.
-- **Note bodies are encrypted with AES-GCM** (CryptoKit, 256-bit). Titles,
-  colours and timestamps stay in plaintext so lists render without unsealing
-  every row.
-- No account, no server, no analytics, no telemetry, no tracking SDKs.
-- **One network request, ever:** Sparkle fetches the appcast to see whether a
-  newer version exists. Nothing about your notes is sent — it is a plain GET of
-  a public XML file. Turn it off with *Check automatically* in the pill's menu,
-  and it never fires again.
-- No Accessibility permission, no Screen Recording, no system permissions.
+## 按自己的习惯调整
 
-Verify it yourself:
+右键点击屏幕边缘的便签标记，或打开设置：
 
-```sh
-sqlite3 ~/Library/Application\ Support/Noty/notes.db "SELECT hex(substr(body,1,24)) FROM notes;"
-strings ~/Library/Application\ Support/Noty/notes.db | grep "some text from a note body"   # finds nothing
+- **卡组**：标签或色块样式、大小、左右边缘、目标显示器、保持展开、悬停打开，以及是否覆盖全屏应用。
+- **便签**：字体、字号、标准 / 宽松 / 紧凑排版、卡片大小和 Markdown 样式。
+- **语言**：跟随系统、简体中文或英文；切换后应用会自动重启生效。
+
+按住 `⌥ Option` 拖动边缘标记，可以调整卡组的位置和所在显示器。
+
+## 数据保存在本机
+
+不需要账号，便签保存在本机 SQLite 数据库中，没有云同步或使用情况追踪。
+
+```text
+~/Library/Application Support/Noty/
+├── notes.db    # 便签数据库
+├── note.key    # 正文加密密钥
+└── Backups/    # 数据迁移前的备份（发生迁移时创建）
 ```
 
-## Build
+正文使用 AES-256-GCM 加密；标题、颜色和时间等元数据为明文。密钥也保存在这台 Mac 上，因此这不能替代系统账户保护或磁盘加密。手动备份或迁移时，请一并保留数据库和 `note.key`；不要只复制数据库后删除密钥。
 
-Requires the Swift toolchain from Command Line Tools (**Xcode is not needed**)
-and macOS 15+. A local release build produces a universal app; releases ship
-one DMG per architecture instead — `Noty.dmg` for Apple Silicon and
-`Noty-intel.dmg` for Intel, each a third smaller than a universal image, with
-its own Sparkle feed (`appcast.xml` / `appcast-intel.xml`) baked into the build
-so updates stay on the right architecture.
+若构建时包含 Sparkle，自动更新检查会访问更新源。**当前配置仍指向原项目的更新源，并非这个分支的更新渠道。** 默认从本仓库干净构建、不另行下载 Sparkle 时，不包含自动更新组件。
+
+## 构建与安装
+
+需要 **macOS 15 或更高版本**，以及包含 Swift 工具链的 Command Line Tools；不需要完整 Xcode。
+
+本分支的使用入口以源码构建为准。原项目的官网和 DMG 属于原版，不包含这个分支的改动。
 
 ```sh
-./scripts/fetch-sparkle.sh   # once — pulls the Sparkle binary framework
-./build.sh                   # release build → build/Noty.app
-./build.sh debug             # fast, unoptimised
-./build.sh release run       # build, then relaunch
-./scripts/test-editor.sh     # focused editor range/style/input regression checks
+# 尚未安装 Command Line Tools 时先运行，并完成系统安装提示
+xcode-select --install
+```
+
+```sh
+git clone https://github.com/kun-1/noty.git
+cd noty
+./build.sh
 open build/Noty.app
 ```
 
-`build.sh` drives `swiftc` directly over `Sources/*.swift` for both supported
-architectures, combines the resulting binaries with `lipo`, assembles the
-`.app` bundle around `Info.plist`, embeds Sparkle, and signs it.
+`./build.sh` 默认构建当前 Mac 架构的 **Release** 版，输出为 `build/Noty.app`，并校验应用签名。默认采用本机临时签名，不代表已经完成 Apple 公证。
 
-Sparkle is optional. Without `Sparkle/Sparkle.framework` the app still builds —
-`Updater.swift` compiles to a stub and the update menu says so.
+确认可用后，退出正在运行的 Noty，将 `build/Noty.app` 拖入“应用程序”文件夹，再从那里启动。更新时先保留旧应用的副本，保留 `Application Support/Noty/` 内的数据、密钥和备份。
 
-### Branches
-
-`dev` is where work lands — every pull request targets it, and CI builds it.
-`main` is the release branch: **merging `dev` into `main` is what cuts a
-release**, so nothing reaches `main` until it has been tried.
-
-### Releasing
+开发时可使用：
 
 ```sh
-git checkout main && git merge --no-ff dev -m "release: 1.2.0"
-git push origin main
+./build.sh debug          # Debug 构建
+./scripts/test-editor.sh # 编辑器与本地化回归检查
 ```
 
-That fires `.github/workflows/release.yml`, which builds the app, packages a
-DMG, signs it with the EdDSA key, writes `appcast.xml`, publishes a GitHub
-Release and commits the appcast so installed copies can see the update.
+Markdown 引擎源码已放在 `Vendor/SwiftMarkdownEngine/`，无需额外下载。Sparkle 是可选依赖；本分支尚未配置独立的更新签名与分发渠道，需要维护自己的更新渠道后再启用。
 
-The version comes from **`release: X.Y.Z`** anywhere in the merge commit
-message. Leave it out and the patch is bumped from the newest tag, which is
-what a hotfix wants. A version that is already tagged is a no-op, so re-running
-the job is safe.
+本分支基于原版 v1.6.1，开发与上述说明对应默认的 `kun-1` 分支。`main` 保留 fork 时的上游版本；上游后续更新尚未合并到这个分支。
 
-Release notes are written by `scripts/make-release-notes.sh` from the pull
-requests the release actually contains — matched by whether their merge commit
-is reachable, not by date, since work merged into `dev` sits unreleased until
-`dev` lands. Every one of them is listed with a link and its author, on the
-release page and in the Sparkle update dialog. Run it yourself to see what the
-next release will say:
+## 自动化
+
+可以从快捷指令、Raycast、Alfred 或终端调用 `noty://`：
 
 ```sh
-VERSION=1.2.0 ./scripts/make-release-notes.sh
+open "noty://new?text=Buy%20milk" # 带正文的新便签；中文和其他内容也需 URL 编码
+open "noty://capture"           # 快速记录
+open "noty://all"               # 所有便签
+open "noty://settings"          # 设置
 ```
 
-Work that ships without a pull request of its own being merged — a cherry-pick,
-or a branch only part of which was taken — is credited with a trailer on the
-commit that takes it, which the same script turns into a **Thanks** section:
+传入的文字只作为便签内容，不作为代码执行。
 
-```
-Thanks-to: @handle — what it was for
-```
+## 反馈与参与
 
-Documentation, the site, the media and the appcast are excluded from the
-trigger, so a README push to `main` never cuts a release. `workflow_dispatch`
-with a version is the manual escape hatch.
+这个分支的问题和建议请提交到 [kun-1/noty 的 Issues](https://github.com/kun-1/noty/issues)。描述操作步骤、预期结果、实际结果和 macOS 版本，会更容易复现；附图前请遮住私人便签。
 
-It needs one repository secret, **`SPARKLE_PRIVATE_KEY`** — the contents of the
-key `scripts/fetch-sparkle.sh`'s toolchain generated. The matching public key is
-already in `Info.plist` as `SUPublicEDKey`; an update signed by any other key is
-refused by the installed app.
+欢迎围绕中文输入、Markdown 编辑、键盘操作和本地数据可靠性提出改进。提交代码时请说明改动原因和验证方式。
 
-To build a DMG by hand:
+## 许可与致谢
 
-```sh
-./build.sh release && ./scripts/make-dmg.sh 1.0.1
-```
+本项目及本分支新增的原创代码使用 [MIT 许可证](LICENSE)。保留原作者 **Aymen Hamza** 的版权声明，并为本分支的修改添加 **kun-1** 的版权声明。
 
-**Signing note.** Sparkle ships signed by its own team, and dyld refuses to load
-a framework whose Team ID differs from the process — so `build.sh` re-signs the
-framework (innermost bundle first) with the same identity as the app. Set
-`CODESIGN_IDENTITY` to use a Developer ID instead of an ad-hoc signature.
+MIT 允许使用、修改、再分发和商业使用，也允许用于闭源项目；分发代码或其重要部分时，需要保留版权声明和许可文本。软件按现状提供，不附带担保。
 
-## Layout
+第三方组件保留各自的许可，不因本仓库采用 MIT 而改成 MIT：
 
-```
-Sources/
-  Main.swift            @main entry point; NSApplication, accessory policy
-  AppDelegate.swift     wiring, actions, main menu
-  Core.swift            Paths, AES-GCM Crypto, colour palette, Note model
-  Store.swift           SQLite (C API) — schema, load, upsert, delete
-  NoteStore.swift       observable model; the single source of truth
-  Settings.swift        UserDefaults prefs + launch-at-login
-  HotKeys.swift         Carbon global shortcuts (no permissions)
-  DeckPanel.swift       geometry, NSPanel subclass, tracking container
-  DeckController.swift  one deck per display + the state machine
-  DeckViews.swift       pill, fan, tabs, the 45 ms stagger
-  NoteEditor.swift      NSTextView bridge, find, 250 ms autosave
-  LibraryWindow.swift   All Notes / Archive
-  ExportImport.swift    md / txt / single file / .stickies
-  UndoToast.swift       the ten-second undo after a delete
-```
+| 组件 | 许可与来源 |
+| --- | --- |
+| 原版 Noty | [aimen08/noty](https://github.com/aimen08/noty)，MIT |
+| SwiftMarkdownEngine | [nodes-app/swift-markdown-engine](https://github.com/nodes-app/swift-markdown-engine)，[Apache-2.0](Vendor/SwiftMarkdownEngine/LICENSE)；引入版本与本地适配见 [UPSTREAM.md](Vendor/SwiftMarkdownEngine/UPSTREAM.md) |
+| Sparkle（可选） | 更新框架及内部组件的完整声明见 [licenses/THIRD-PARTY.txt](licenses/THIRD-PARTY.txt) |
 
-Four details worth knowing if you touch the deck:
-
-- A borderless `.nonactivatingPanel` returns `false` from `canBecomeKey`, so the
-  expanded note silently refuses keystrokes unless it is overridden.
-- Views default `acceptsFirstMouse` to `false`, so the first click on a tab is
-  otherwise eaten to activate the panel instead of opening the note — which is
-  the *normal* case, since you are always in another app when you reach for the deck.
-- The shingle relies on **ZStack declaration order**, not `zIndex`. Adding an
-  explicit `zIndex` per tab reordered neighbouring tabs and broke the lap.
-- `rotationEffect` is a render transform, not a layout one: a rotated label still
-  measures at its unrotated width, so anything sized around one has to be
-  constrained and clipped separately or it bleeds across the note.
-
-Set `NOTY_DEBUG_DECK=1` in the environment to trace deck state transitions on stderr.
-
-## Differences from the original
-
-- **Not sandboxed**, so data lives in `~/Library/Application Support/Noty/`
-  rather than `~/Library/Containers/`. Sandboxing needs a provisioning profile,
-  which needs Xcode and a developer account.
-- The AES key is a `0600` file beside the database. The Keychain is the right
-  home for it in a distributed build, but an ad-hoc signature changes on every
-  rebuild, which makes the Keychain re-prompt or deny each time.
-- `.stickies` here is Noty's own JSON archive format — the original's is opaque,
-  so the two are not interchangeable. This one round-trips its own exports with
-  full fidelity.
-- No licensing, trial, or update machinery.
-- Ad-hoc signed and not notarised, so Gatekeeper will want a right-click → Open
-  the first time if the app is moved off this machine.
-
-## Licence
-
-MIT — see [LICENSE](LICENSE). Do what you like with it; keep the copyright
-notice.
-
-Noty bundles [Sparkle](https://github.com/sparkle-project/Sparkle) (also MIT)
-for updates. Its notice is reproduced in
-[licenses/THIRD-PARTY.txt](licenses/THIRD-PARTY.txt) and copied into
-`Noty.app/Contents/Resources/`, so it travels with every DMG as its licence
-requires.
+感谢原作者和相关开源项目，让这个分支能在已有基础上继续改进。

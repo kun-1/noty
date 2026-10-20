@@ -16,11 +16,13 @@ final class HotKeys {
     private var handlers: [(id: UInt32, shortcut: () -> Shortcut, action: () -> Void)] = []
 
     func register(newNote: @escaping () -> Void,
+                  browse: @escaping () -> Void,
                   allNotes: @escaping () -> Void,
                   archive: @escaping () -> Void,
                   capture: @escaping () -> Void) {
         handlers = [
             (1, { Settings.scNewNote }, newNote),
+            (5, { Settings.scBrowse }, browse),
             (2, { Settings.scAllNotes }, allNotes),
             (3, { Settings.scArchive }, archive),
             (4, { Settings.scCapture }, capture),

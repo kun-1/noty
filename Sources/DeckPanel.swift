@@ -175,21 +175,22 @@ enum DeckGeom {
 
 // MARK: - Panel
 
-/// Borderless, non-activating floating panel. `canBecomeKey` must be overridden or
-/// the expanded note silently refuses keystrokes.
+/// Borderless floating panel. `canBecomeKey` must be overridden or the expanded
+/// note silently refuses keystrokes.
 final class DeckPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
-                   styleMask: [.borderless, .nonactivatingPanel],
+                   styleMask: [.borderless],
                    backing: .buffered,
                    defer: false)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false                 // shadows are drawn per-tab in SwiftUI
         isMovable = false
+        becomesKeyOnlyIfNeeded = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         animationBehavior = .none
