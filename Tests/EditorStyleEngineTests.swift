@@ -41,6 +41,8 @@ struct EditorStyleEngineTests {
         testTypingFollowsCaret()
         NoteImageTests.run { check($0, $1) }
         NotePreviewTests.run { check($0, $1) }
+        StickyLayoutTests.run { check($0, $1) }
+        ClipperTests.run { check($0, $1) }
 
         guard failures == 0 else {
             fputs("EditorStyleEngineTests: \(failures) failure(s)\n", stderr)

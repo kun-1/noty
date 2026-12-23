@@ -163,9 +163,12 @@ final class SettingsModel: ObservableObject {
     @Published var scAllNotes: Shortcut { didSet { Settings.scAllNotes = scAllNotes; HotKeys.shared.reload() } }
     @Published var scArchive: Shortcut  { didSet { Settings.scArchive = scArchive; HotKeys.shared.reload() } }
     @Published var scCapture: Shortcut  { didSet { Settings.scCapture = scCapture; HotKeys.shared.reload() } }
+    @Published var scStickies: Shortcut { didSet { Settings.scStickies = scStickies; HotKeys.shared.reload() } }
+    @Published var scClip: Shortcut { didSet { Settings.scClip = scClip; HotKeys.shared.reload() } }
     // Handled by the open note itself, so these need no hotkey registration.
     @Published var scArchiveNote: Shortcut { didSet { Settings.scArchiveNote = scArchiveNote } }
     @Published var scClose: Shortcut   { didSet { Settings.scClose = scClose } }
+    @Published var scTear: Shortcut    { didSet { Settings.scTear = scTear } }
     @Published var scFind: Shortcut    { didSet { Settings.scFind = scFind } }
     @Published var scTask: Shortcut    { didSet { Settings.scTask = scTask } }
     @Published var scPin: Shortcut     { didSet { Settings.scPin = scPin } }
@@ -202,6 +205,9 @@ final class SettingsModel: ObservableObject {
         scAllNotes = Settings.scAllNotes
         scArchive = Settings.scArchive
         scCapture = Settings.scCapture
+        scStickies = Settings.scStickies
+        scClip = Settings.scClip
+        scTear = Settings.scTear
         scArchiveNote = Settings.scArchiveNote
         scClose = Settings.scClose
         scFind = Settings.scFind
@@ -268,7 +274,7 @@ final class SettingsModel: ObservableObject {
     func duplicate(of s: Shortcut, ignoring label: String) -> Bool {
         guard s.isSet else { return false }
         let others = [("new", scNewNote), ("all", scAllNotes), ("archive", scArchive),
-                      ("capture", scCapture),
+                      ("capture", scCapture), ("stickies", scStickies), ("clip", scClip), ("tear", scTear),
                       ("archiveNote", scArchiveNote), ("close", scClose), ("find", scFind),
                       ("task", scTask), ("pin", scPin), ("colour", scColour),
                       ("delete", scDelete), ("bigger", scBigger), ("smaller", scSmaller)]
@@ -349,11 +355,14 @@ struct SettingsView: View {
                 shortcutRow(L10n.text("shortcut.all_notes"), model.scAllNotes, "all") { model.scAllNotes = $0 }
                 shortcutRow(L10n.text("shortcut.archive_window"), model.scArchive, "archive") { model.scArchive = $0 }
                 shortcutRow(L10n.text("shortcut.quick_capture"), model.scCapture, "capture") { model.scCapture = $0 }
+                shortcutRow(L10n.text("shortcut.stickies"), model.scStickies, "stickies") { model.scStickies = $0 }
+                shortcutRow(L10n.text("shortcut.clip"), model.scClip, "clip") { model.scClip = $0 }
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 7) {
                 subhead(L10n.text("settings.shortcuts.in_note"))
                 shortcutRow(L10n.text("action.close"), model.scClose, "close", bare: true) { model.scClose = $0 }
+                shortcutRow(L10n.text("shortcut.tear_off"), model.scTear, "tear", bare: true) { model.scTear = $0 }
                 shortcutRow(L10n.text("shortcut.archive_note"), model.scArchiveNote, "archiveNote", bare: true) { model.scArchiveNote = $0 }
                 shortcutRow(L10n.text("action.delete"), model.scDelete, "delete", bare: true) { model.scDelete = $0 }
                 shortcutRow(L10n.text("action.find"), model.scFind, "find", bare: true) { model.scFind = $0 }
@@ -364,7 +373,7 @@ struct SettingsView: View {
                 shortcutRow(L10n.text("menu.smaller_text"), model.scSmaller, "smaller", bare: true) { model.scSmaller = $0 }
             }
         }
-        Text(L10n.text("settings.shortcuts.hint"))
+        Text(L10n.text("settings.shortcuts.hint") + "\n" + L10n.text("settings.shortcuts.stickies_hint"))
             .font(.system(size: 11)).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 2)

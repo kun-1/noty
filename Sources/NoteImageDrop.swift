@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 extension NativeTextView {
     func registerImageDrops() {
-        registerForDraggedTypes([.fileURL, .png, .tiff] +
+        registerForDraggedTypes([.fileURL, .png, .tiff, .URL] +
             NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
     }
 
@@ -22,22 +22,40 @@ extension NativeTextView {
             || pasteboard.availableType(from: [.png, .tiff]) != nil
     }
 
+    /// A link dragged out of a browser: its address bar, a tab, or on a page. A
+    /// dragged selection carries text of its own and is left to the text view.
+    private func link(on pasteboard: NSPasteboard) -> String? {
+        guard isEditable, let url = pasteboard.string(forType: .URL),
+              url.hasPrefix("http://") || url.hasPrefix("https://") else { return nil }
+        let name = pasteboard.string(forType: NSPasteboard.PasteboardType("public.url-name"))
+        return Clipper.link(title: name, url: url)
+    }
+
+    private func acceptsDrop(_ pasteboard: NSPasteboard) -> Bool {
+        acceptsImage(pasteboard) || link(on: pasteboard) != nil
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        acceptsImage(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
+        acceptsDrop(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        acceptsImage(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
+        acceptsDrop(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
     }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        acceptsImage(sender.draggingPasteboard) || super.prepareForDragOperation(sender)
+        acceptsDrop(sender.draggingPasteboard) || super.prepareForDragOperation(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard acceptsImage(sender.draggingPasteboard) else { return super.performDragOperation(sender) }
         let point = convert(sender.draggingLocation, from: nil)
         let location = min(characterIndexForInsertion(at: point), string.utf16.count)
+        guard acceptsImage(sender.draggingPasteboard) else {
+            guard let link = link(on: sender.draggingPasteboard) else { return super.performDragOperation(sender) }
+            window?.makeFirstResponder(self)
+            insertText(link, replacementRange: NSRange(location: location, length: 0))
+            return true
+        }
         let promises = imagePromises(on: sender.draggingPasteboard)
         // A screenshot thumbnail can advertise a future file URL. Receive its
         // promise before trying to read that not-yet-existing file.

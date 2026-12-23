@@ -24,6 +24,8 @@ swiftc -parse-as-library -swift-version 5 \
     "$ROOT/Tests/LocalizationTests.swift" \
     "$ROOT/Tests/NoteImageTests.swift" \
     "$ROOT/Tests/NotePreviewTests.swift" \
+    "$ROOT/Tests/StickyLayoutTests.swift" \
+    "$ROOT/Tests/ClipperTests.swift" \
     "$ROOT/Tests/EditorStyleEngineTests.swift" \
     -o "$OUT/EditorStyleEngineTests"
 

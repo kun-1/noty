@@ -744,7 +744,7 @@ struct NoteEditorView: View {
             .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
                 .onChanged { v in
                     if detaching {
-                        FloatingNote.shared.dragTo(NSEvent.mouseLocation)
+                        StickyBoard.shared.drag(note.id, to: NSEvent.mouseLocation)
                     } else if edge.inwardTravel(v.translation) > 40 {
                         detaching = true
                         deck.isDragging = true
@@ -782,6 +782,15 @@ struct NoteEditorView: View {
                  ?? L10n.text("note.not_saved"))
                 .font(.system(size: 10))
                 .foregroundStyle(pal.ink.opacity(0.42))
+            Button { controller.post(note.id) } label: {
+                Image(systemName: "rectangle.portrait.on.rectangle.portrait.angled")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 20, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(pal.ink.opacity(0.4))
+            .help(L10n.text("help.tear_off"))
             Button { NoteStore.shared.togglePin(id: note.id) } label: {
                 Image(systemName: note.pinned ? "pin.fill" : "pin")
                     .font(.system(size: 11, weight: .semibold))

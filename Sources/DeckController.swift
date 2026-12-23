@@ -656,9 +656,9 @@ final class DeckController: NSObject {
         model.titleFocusNoteID = focusTitle ? id : nil
         // Already floating somewhere on the screen — focus it there instead of
         // opening the same body in two editors.
-        if FloatingNote.shared.noteID == id {
-            NotyDiag.log("expand \(id.prefix(6)) routed to floating note")
-            FloatingNote.shared.focus(); return
+        if StickyBoard.shared.isPosted(id) {
+            NotyDiag.log("expand \(id.prefix(6)) routed to posted note")
+            StickyBoard.shared.reveal(id); return
         }
         if model.state.expandedID == id {
             if focusTitle { _ = model.bridge.focusTitle(for: id) }
@@ -774,7 +774,8 @@ final class DeckController: NSObject {
     /// only: each navigation pass focuses the new note and places the caret at
     /// the end once its editor has finished mounting.
     func cycleNote(by delta: Int) {
-        let active = NoteStore.shared.active
+        // Posted notes are already in view, and opening one would only go there.
+        let active = NoteStore.shared.active.filter { !StickyBoard.shared.isPosted($0.id) }
         guard !active.isEmpty else { return }
         let count = active.count
         let current = active.firstIndex { $0.id == model.state.expandedID }
@@ -814,34 +815,36 @@ final class DeckController: NSObject {
         return NoteStore.shared.note(id: id)?.pinned ?? false
     }
 
-    /// The expanded note crossed the detach threshold: hand it to the floating
-    /// panel at its current on-screen position, so the paper continues under
-    /// the cursor rather than jumping to it.
+    /// The open note crossed the detach threshold: the board takes it from its
+    /// place on screen, so the paper continues under the cursor.
     func detachExpandedNote(at pointer: NSPoint) {
         guard let id = model.state.expandedID else { return }
-        let size = Settings.floatingNoteSize
-        let frame = panel.frame
-        let edge = model.edge
-        let along = edge.isTop ? frame.width - size.width : frame.height - size.height
-        let start = (model.openedStartNoteID == id ? model.openedStart : nil) ?? along / 2
-        let origin: NSPoint
-        switch edge {
-        case .right: origin = NSPoint(x: frame.maxX - size.width, y: frame.maxY - start - size.height)
-        case .left:  origin = NSPoint(x: frame.minX, y: frame.maxY - start - size.height)
-        case .top:   origin = NSPoint(x: frame.minX + start,
-                                      y: frame.maxY - model.topInset - DeckGeom.noteGap - size.height)
-        }
         model.detachingID = id
-        FloatingNote.shared.present(id: id, under: pointer,
-                                    grabOffset: NSPoint(x: pointer.x - origin.x,
-                                                        y: pointer.y - origin.y))
+        StickyBoard.shared.tear(id, from: openNoteFrame ?? panel.frame, pointer: pointer)
     }
 
     /// Mouse released: the note lives on the screen now, the deck steps back.
     func finishDetach() {
-        FloatingNote.shared.endDrag(cancelled: false)
+        let id = model.detachingID
         model.detachingID = nil
         setState(.fan)
+        if let id { StickyBoard.shared.drop(id, at: NSEvent.mouseLocation) }
+    }
+
+    /// From the keyboard or a menu: straight to a free place on this screen.
+    func post(_ id: String) {
+        guard let screen else { return }
+        let source = model.state.expandedID == id ? openNoteFrame : nil
+        if source != nil {
+            model.detachingID = id
+            model.forgetOpenedPosition()
+            setState(restingState)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                if self?.model.detachingID == id { self?.model.detachingID = nil }
+            }
+        }
+        StickyBoard.shared.post(id, from: source ?? StickyBoard.deckSpot(on: screen, size: CGSize(width: 180, height: 120)),
+                                on: screen)
     }
 
     /// Dismiss the whole deck, note and tabs together.
@@ -916,6 +919,9 @@ final class DeckController: NSObject {
             if Settings.scDelete.matches(event) {
                 NoteStore.shared.delete(id: id); self.collapse(); return nil
             }
+            if Settings.scTear.matches(event) {
+                self.post(id); return nil
+            }
             if Settings.scFind.matches(event) {
                 self.model.findQuery = self.model.findQuery == nil ? "" : nil; return nil
             }
@@ -965,12 +971,16 @@ final class DeckController: NSObject {
     }
 
     private func openNoteContains(_ point: NSPoint) -> Bool {
-        guard let id = model.state.expandedID else { return false }
+        guard model.state.expandedID != nil else { return false }
         // During the opening transition, before SwiftUI publishes its anchor,
         // conservatively protect the panel until the note geometry is known.
-        guard model.openedStartNoteID == id, let start = model.openedStart else {
-            return NSMouseInRect(point, panel.frame, false)
-        }
+        return NSMouseInRect(point, openNoteFrame ?? panel.frame, false)
+    }
+
+    /// The open note on screen, once it is known.
+    private var openNoteFrame: NSRect? {
+        guard let id = model.state.expandedID, model.openedStartNoteID == id,
+              let start = model.openedStart else { return nil }
         let size = model.noteSize
         let frame = panel.frame
         let origin: NSPoint
@@ -980,7 +990,7 @@ final class DeckController: NSObject {
         case .top:   origin = NSPoint(x: frame.minX + start,
                                       y: frame.maxY - model.topInset - DeckGeom.noteGap - size.height)
         }
-        return NSMouseInRect(point, NSRect(origin: origin, size: size), false)
+        return NSRect(origin: origin, size: size)
     }
 
     private func removeOutsideMonitor() {
@@ -1216,6 +1226,20 @@ final class DeckManager {
         rebuild()
         decks.values.forEach {
             $0.model.syncPreferences(); $0.refreshLevel(); $0.layout(); $0.applyRestingState()
+        }
+    }
+
+    /// Within a tray's depth of where a deck is docked.
+    func isOverDeck(_ p: NSPoint) -> Bool {
+        decks.values.contains { deck in
+            guard let screen = deck.screen, NSMouseInRect(p, screen.frame, false) else { return false }
+            let spot = StickyBoard.deckSpot(on: screen, size: .zero)
+            let depth = DeckGeom.depth(deck.model.edge) + 6
+            switch deck.model.edge {
+            case .top:   return p.y > spot.minY - depth - deck.model.topInset && abs(p.x - spot.minX) < 260
+            case .left:  return p.x < spot.minX + depth && abs(p.y - spot.minY) < 260
+            case .right: return p.x > spot.minX - depth && abs(p.y - spot.minY) < 260
+            }
         }
     }
 

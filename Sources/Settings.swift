@@ -97,7 +97,7 @@ enum Settings {
     private static var cachedDocks: [String: DeckDock] = [:]
 
     /// Display IDs are handed out afresh as monitors come and go; the UUID stays.
-    private static func displayKey(_ display: CGDirectDisplayID) -> String {
+    static func displayKey(_ display: CGDirectDisplayID) -> String {
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else {
             return "id:\(display)"
         }
@@ -217,6 +217,24 @@ enum Settings {
         set { setShortcut("scArchive", newValue) }
     }
 
+    /// ⌃⌥⌘T. Three modifiers, because this one is taken from every other app.
+    static var scStickies: Shortcut {
+        get { shortcut("scStickies", default: Shortcut(keyCode: 17, modifiers: 4096 | 2048 | 256)) }
+        set { setShortcut("scStickies", newValue) }
+    }
+
+    /// ⌃⌥⌘C.
+    static var scClip: Shortcut {
+        get { shortcut("scClip", default: Shortcut(keyCode: 8, modifiers: 4096 | 2048 | 256)) }
+        set { setShortcut("scClip", newValue) }
+    }
+
+    /// The note clips go to while none is torn off.
+    static var clipNoteID: String? {
+        get { d.string(forKey: "clipNoteID") }
+        set { d.set(newValue, forKey: "clipNoteID") }
+    }
+
     // In-note shortcuts. These are matched by the open note itself rather than
     // registered globally, so a bare key like esc is safe here.
     private static let cmd: UInt32 = 256, shift: UInt32 = 512
@@ -229,6 +247,10 @@ enum Settings {
     static var scClose: Shortcut {
         get { shortcut("scClose",       default: Shortcut(keyCode: 53, modifiers: 0)) }
         set { setShortcut("scClose", newValue) }
+    }
+    static var scTear: Shortcut {
+        get { shortcut("scTear",        default: Shortcut(keyCode: 2,  modifiers: cmd)) }
+        set { setShortcut("scTear", newValue) }
     }
     static var scFind: Shortcut {
         get { shortcut("scFind",        default: Shortcut(keyCode: 3,  modifiers: cmd)) }
@@ -360,13 +382,21 @@ enum Settings {
         set { d.set(newValue, forKey: "deckAlwaysShown") }
     }
 
-    /// The size the floating note was last resized to. It starts at the deck
-    /// note's size and keeps whatever you stretch it to — a freely placed note
-    /// that snapped back to a preset on every pull would feel broken.
+    static let floatingNoteMinimum = CGSize(width: 220, height: 160)
+
+    /// Notes stuck to the screen, and where.
+    static var stickies: [StickyBoard.Place] {
+        get { d.data(forKey: "stickies").flatMap { try? JSONDecoder().decode([StickyBoard.Place].self, from: $0) } ?? [] }
+        set { d.set(try? JSONEncoder().encode(newValue), forKey: "stickies") }
+    }
+
+    /// The size a torn-off note was last resized to, and so the size of the next
+    /// one. It starts smaller than an open note: several have to fit on a screen.
     static var floatingNoteSize: CGSize {
         get {
             let w = d.double(forKey: "floatingNoteW"), h = d.double(forKey: "floatingNoteH")
-            return w >= 280 && h >= 220 ? CGSize(width: w, height: h) : noteSize
+            return w >= floatingNoteMinimum.width && h >= floatingNoteMinimum.height
+                ? CGSize(width: w, height: h) : CGSize(width: 300, height: 260)
         }
         set {
             d.set(newValue.width, forKey: "floatingNoteW")

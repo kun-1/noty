@@ -19,13 +19,17 @@ final class HotKeys {
                   browse: @escaping () -> Void,
                   allNotes: @escaping () -> Void,
                   archive: @escaping () -> Void,
-                  capture: @escaping () -> Void) {
+                  capture: @escaping () -> Void,
+                  stickies: @escaping () -> Void,
+                  clip: @escaping () -> Void) {
         handlers = [
             (1, { Settings.scNewNote }, newNote),
             (5, { Settings.scBrowse }, browse),
             (2, { Settings.scAllNotes }, allNotes),
             (3, { Settings.scArchive }, archive),
             (4, { Settings.scCapture }, capture),
+            (6, { Settings.scStickies }, stickies),
+            (7, { Settings.scClip }, clip),
         ]
         reload()
     }

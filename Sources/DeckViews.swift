@@ -377,12 +377,34 @@ struct FanColumn: View {
                          action: { open(note) },
                          onDragChanged: { dragMoved(note, from: idx, by: $0) },
                          onHoverChanged: { handleHover(note: note, inside: $0) },
-                         onDragEnded: { dragEnded(note, from: idx, by: $0) })
+                         onDragEnded: { dragEnded(note, from: idx, by: $0) },
+                         onTear: { tear(note, $0) })
                     .offset(x: shift(idx))
                     .animation(dragID == note.id ? nil
                                : .spring(response: 0.26, dampingFraction: 0.86), value: dragTarget)
                     .zIndex(dragID == note.id ? 1 : 0)
             }
+        }
+    }
+
+    /// A tab pulled away from the edge comes off as a posted note. The tab itself
+    /// stays put: it is the view whose gesture is steering the drag.
+    private func tear(_ note: Note, _ phase: TearPhase) {
+        let p = NSEvent.mouseLocation
+        switch phase {
+        case .began:
+            dragID = nil
+            previewNoteID = nil
+            cancelHoverOpen()
+            cancelHoverPreview()
+            deck.isDragging = true
+            StickyBoard.shared.tear(note.id, from: CGRect(x: p.x - 60, y: p.y - 12, width: 120, height: 24), pointer: p)
+        case .moved:
+            StickyBoard.shared.drag(note.id, to: p)
+        case .ended:
+            deck.isDragging = false
+            StickyBoard.shared.drop(note.id, at: p)
+            controller.applyRestingState()
         }
     }
 
@@ -444,7 +466,8 @@ struct FanColumn: View {
                                     onHoverChanged: { inside in
                                         handleHover(note: note, inside: inside)
                                     },
-                                    onDragEnded: { dragEnded(note, from: idx, by: $0) })
+                                    onDragEnded: { dragEnded(note, from: idx, by: $0) },
+                                    onTear: { tear(note, $0) })
                     }
                 }
                 // Only the tabs stepping aside animate; the dragged one carries its
@@ -640,6 +663,12 @@ enum TrayInk {
 
 /// One note in the top tray: its title on a chip of its own colour. Flat and upright — the
 /// overlapping, tilted tabs of the side deck only work turned on their side.
+enum TearPhase {
+    case began, moved, ended
+    /// How far from the edge a tab has to be pulled before it comes off.
+    static let distance: CGFloat = 28
+}
+
 struct TrayItem: View {
     let note: Note
     let width: CGFloat
@@ -649,25 +678,42 @@ struct TrayItem: View {
     let onDragChanged: (CGFloat) -> Void
     let onHoverChanged: (Bool) -> Void
     let onDragEnded: (CGFloat) -> Void
+    let onTear: (TearPhase) -> Void
 
+    @ObservedObject private var board = StickyBoard.shared
     @State private var hovering = false
     @State private var dragging = false
+    @State private var torn = false
     @State private var travel: CGFloat = 0
+    /// The chip follows a downward pull a little before it lets go.
+    @State private var pull: CGFloat = 0
 
     /// A press that never travels is a tap; see `VerticalTab.press`. Global,
     /// because the item moves under the pointer as it is dragged.
     private var press: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { v in
+                if torn { onTear(.moved); return }
+                if v.translation.height > TearPhase.distance {
+                    torn = true
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { travel = 0; pull = 0 }
+                    onTear(.began)
+                    return
+                }
+                pull = max(0, v.translation.height) * 0.35
                 if !dragging, abs(v.translation.width) > 5 { dragging = true }
                 guard dragging else { return }
                 travel = v.translation.width
                 onDragChanged(travel)
             }
             .onEnded { v in
-                if dragging { onDragEnded(v.translation.width) } else { action() }
+                if torn { onTear(.ended) }
+                else if dragging { onDragEnded(v.translation.width) }
+                else if v.translation.height < 8 { action() }
                 dragging = false
+                torn = false
                 travel = 0
+                pull = 0
             }
     }
 
@@ -691,7 +737,13 @@ struct TrayItem: View {
                height: showsTitle ? DeckGeom.trayItemHeight : DeckGeom.trayDot)
         .background {
             Capsule(style: .continuous)
-                .fill(note.palette.chip)
+                .fill(note.palette.chip.opacity(board.isPosted(note.id) ? 0.35 : 1))
+                // Out on the screen: only its outline is left in the tray.
+                .overlay {
+                    if board.isPosted(note.id) {
+                        Capsule(style: .continuous).strokeBorder(note.palette.chip, lineWidth: 1.5)
+                    }
+                }
                 .brightness(hovering && !lifted ? -0.04 : 0)
                 .shadow(color: .black.opacity(lifted ? 0.30 : (hovering ? 0.18 : 0)),
                         radius: lifted ? 6 : 3, y: lifted ? 3 : 1)
@@ -707,7 +759,7 @@ struct TrayItem: View {
         .frame(height: DeckGeom.trayHeight)
         .padding(.top, DeckGeom.trayGap)
         .contentShape(Rectangle())
-        .offset(x: travel)
+        .offset(x: travel, y: pull)
         .gesture(press)
         .onHover { hovering = $0; onHoverChanged($0) }
         .animation(.easeOut(duration: 0.12), value: hovering)
@@ -796,9 +848,12 @@ struct VerticalTab: View {
     var onDragChanged: (CGFloat) -> Void = { _ in }
     var onHoverChanged: (Bool) -> Void = { _ in }
     var onDragEnded: (CGFloat) -> Void = { _ in }
+    var onTear: (TearPhase) -> Void = { _ in }
 
+    @ObservedObject private var board = StickyBoard.shared
     @State private var hovering = false
     @State private var dragging = false
+    @State private var torn = false
     /// Held here rather than on the column: the dragged tab has to follow the
     /// pointer every frame, and keeping that state local means one small view
     /// redraws instead of every tab, its shadow and its material.
@@ -813,18 +868,28 @@ struct VerticalTab: View {
     private var press: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
+                if torn { onTear(.moved); return }
+                if edge.inwardTravel(v.translation) > TearPhase.distance {
+                    torn = true
+                    travel = 0
+                    onTear(.began)
+                    return
+                }
                 if !dragging, abs(edge.alongTravel(v.translation)) > Self.slop { dragging = true }
                 guard dragging else { return }
                 travel = edge.alongTravel(v.translation)
                 onDragChanged(travel)          // the column only reacts if the slot changed
             }
             .onEnded { v in
-                if dragging {
+                if torn {
+                    onTear(.ended)
+                } else if dragging {
                     onDragEnded(edge.alongTravel(v.translation))
                 } else if abs(edge.alongTravel(v.translation)) <= Self.slop {
                     action()
                 }
                 dragging = false
+                torn = false
                 travel = 0
             }
     }
@@ -845,7 +910,7 @@ struct VerticalTab: View {
                 .tracking(Ink.tabTracking)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(note.palette.ink.opacity(0.85))
+                .foregroundStyle(note.palette.ink.opacity(board.isPosted(note.id) ? 0.4 : 0.85))
                 .frame(width: max(20, strip - DeckGeom.labelInset),
                        height: DeckGeom.tabWidth)
                 .rotationEffect(edge.labelAngle)
@@ -1032,6 +1097,11 @@ struct NoteColorMenu: View {
 extension View {
     func noteContextMenu(_ note: Note) -> some View {
         contextMenu {
+            if StickyBoard.shared.isPosted(note.id) {
+                Button(L10n.text("action.return_to_deck")) { StickyBoard.shared.sendHome(note.id) }
+            } else {
+                Button(L10n.text("action.tear_off")) { (NSApp.delegate as? AppDelegate)?.post(note.id) }
+            }
             Button(note.pinned ? L10n.text("action.unpin") : L10n.text("action.pin")) { NoteStore.shared.togglePin(id: note.id) }
             Button(L10n.text("action.archive")) { NoteStore.shared.setArchived(id: note.id, true) }
             NoteColorMenu(note: note)

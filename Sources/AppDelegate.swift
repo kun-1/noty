@@ -12,13 +12,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deckManager = DeckManager()
         restoreAfterLanguageRelaunch()
         UndoToast.shared.start()
+        StickyBoard.shared.isOverDeck = { [weak self] in self?.deckManager.isOverDeck($0) ?? false }
+        StickyBoard.shared.restore()
 
         HotKeys.shared.register(
             newNote:  { [weak self] in self?.newNote() },
             browse:   { [weak self] in self?.openRecentNote() },
             allNotes: { [weak self] in self?.openAllNotes() },
             archive:  { [weak self] in self?.openArchive() },
-            capture:  { QuickCapture.shared.toggle() }
+            capture:  { QuickCapture.shared.toggle() },
+            stickies: { StickyBoard.shared.toggleAll() },
+            clip:     { Clipper.shared.clip() }
         )
 
         // Sparkle only schedules its background checks once the controller
@@ -40,6 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let note = NoteStore.shared.create()
         deckManager.focused?.expand(note.id, focusTitle: true)
     }
+
+    func post(_ id: String) { deckManager.focused?.post(id) }
 
     @objc func openRecentNote() { deckManager.focused?.openMostRecent() }
     @objc func openAllNotes() { LibraryWindow.shared.show(mode: .all) }
@@ -70,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func openSettings() { SettingsWindow.shared.show() }
 
     /// Re-read preferences into every deck. Settings calls this on each change.
-    func refreshDecks() { deckManager.refreshAll() }
+    func refreshDecks() { deckManager.refreshAll(); StickyBoard.shared.refresh() }
     @objc func openArchive() { LibraryWindow.shared.show(mode: .archive) }
 
     @objc func toggleOverFullScreen() {
@@ -94,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌃+ / ⌃- while a note is open.
     func stepFontSize(by delta: Double) {
         Settings.noteFontSize += delta
-        deckManager.refreshAll()
+        refreshDecks()
     }
 
     @objc func biggerText()  { stepFontSize(by: 1.5) }

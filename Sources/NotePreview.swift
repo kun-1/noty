@@ -312,10 +312,7 @@ private struct PreviewTask: View {
     var body: some View {
         let ink = note.palette.ink
         Button {
-            // Open in the floating editor, the note has a live copy there that
-            // would write straight back over this.
-            if FloatingNote.shared.noteID == note.id { FloatingNote.shared.focus() }
-            else { NoteStore.shared.toggleTask(id: note.id, line: line) }
+            NoteStore.shared.toggleTask(id: note.id, line: line)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Image(systemName: done ? "checkmark.square.fill" : "square")
