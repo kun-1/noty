@@ -468,6 +468,7 @@ final class DeckController: NSObject {
         DeckLog.line("pointerEntered state=\(model.state) panel=\(Int(panel.frame.width))")
         guard !NSEvent.modifierFlags.contains(.option) else { return }
         guard model.state == .rest else { layout(); return }
+        if model.edge.isTop { MenuBarSpace.shared.refresh() }
         manager?.deckDidActivate(self)
         setState(.fan)
     }
@@ -593,7 +594,8 @@ final class DeckController: NSObject {
             depth += model.topInset
             let active = NoteStore.shared.active
             let lay = DeckGeom.layout(panelLength: f.width, edge: .top, active: active,
-                                      showAll: model.showAll, style: model.style)
+                                      showAll: model.showAll, style: model.style,
+                                      menusEnd: menusEnd)
             let start = DeckGeom.fanStart(lay, dock: model.dock, noteCount: active.count)
             var length = min(lay.stackHeight, lay.cap)
             if model.previewShowing { length = max(length, DeckGeom.previewWidth) }
@@ -601,10 +603,16 @@ final class DeckController: NSObject {
         }
     }
 
+    /// Only when the deck really lies over the menu bar: under a permanent one, or
+    /// below a camera strip, there are no menus to keep clear of.
+    var menusEnd: CGFloat? {
+        Settings.menuBarAutoHides && model.topInset == 0 ? MenuBarSpace.shared.menusEnd : nil
+    }
+
     /// `NSMouseInRect`, not `contains`: a pointer pushed against the top of the
     /// screen reports y == maxY, which `contains` counts as outside. The deck
     /// would fold away under a pointer resting exactly where it belongs.
-    private var pointerInHotZone: Bool { NSMouseInRect(NSEvent.mouseLocation, hotZone, false) }
+    var pointerInHotZone: Bool { NSMouseInRect(NSEvent.mouseLocation, hotZone, false) }
 
     /// Pointer position along the docked edge, in the panel's own coordinates.
     var pointerAlongEdge: CGFloat {

@@ -437,6 +437,11 @@ struct SettingsView: View {
                 Text(L10n.text("settings.deck.edge_top_help"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !MenuBarSpace.isPermitted {
+                    Button(L10n.text("settings.deck.measure_menus")) { MenuBarSpace.requestPermission() }
+                        .controlSize(.small)
+                        .help(L10n.text("settings.deck.measure_menus_help"))
+                }
             }
         }
         row(L10n.text("settings.deck.detection_area")) {

@@ -6,14 +6,16 @@ struct DeckRootView: View {
     @ObservedObject var deck: DeckModel
     unowned let controller: DeckController
     @ObservedObject var store = NoteStore.shared
+    @ObservedObject private var menuBar = MenuBarSpace.shared
 
     private var edge: DeckEdge { deck.dock.edge }
 
     private var visible: [Note] {
         deck.showAll ? store.active : Array(store.active.prefix(Settings.fanLimit))
     }
+    /// Notes beyond the first few, whether or not they are showing right now.
     private var hiddenCount: Int {
-        deck.showAll ? 0 : max(0, store.active.count - Settings.fanLimit)
+        max(0, store.active.count - Settings.fanLimit)
     }
 
     var body: some View {
@@ -25,7 +27,8 @@ struct DeckRootView: View {
         GeometryReader { geo in
             let length = max(1, edge.isTop ? geo.size.width : geo.size.height)
             let lay = DeckGeom.layout(panelLength: length, edge: edge, active: store.active,
-                                      showAll: deck.showAll, style: deck.style)
+                                      showAll: deck.showAll, style: deck.style,
+                                      menusEnd: controller.menusEnd)
 
             ZStack(alignment: edge.origin) {
 
@@ -95,6 +98,7 @@ struct DeckRootView: View {
 struct PillView: View {
     let notes: [Note]
     let edge: DeckEdge
+    @Environment(\.colorScheme) private var systemScheme
 
     private var shown: [Note] { Array(notes.prefix(DeckGeom.maxDashes)) }
     private var overflow: Int { max(0, notes.count - DeckGeom.maxDashes) }
@@ -105,7 +109,7 @@ struct PillView: View {
             : AnyLayout(VStackLayout(spacing: DeckGeom.dashGap))
         stack {
             if notes.isEmpty { dash(Color.secondary.opacity(0.4)) }
-            ForEach(shown) { dash($0.palette.dash) }
+            ForEach(shown) { dash(edge.isTop ? $0.palette.chip : $0.palette.dash) }
             if overflow > 0 { dash(Color.secondary.opacity(0.5)) }
         }
         .padding(edge.isTop ? .horizontal : .vertical, DeckGeom.pillPad)
@@ -113,13 +117,20 @@ struct PillView: View {
                height: edge.isTop ? DeckGeom.pillWidth : nil)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.black.opacity(0.55))
+                .fill(edge.isTop ? TrayInk.paper.opacity(0.86) : Color.black.opacity(0.55))
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.ultraThinMaterial)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .shadow(color: .black.opacity(0.22), radius: 6, x: -2, y: 1)
+                .overlay {
+                    if edge.isTop {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(.black.opacity(0.16), lineWidth: 0.5)
+                    }
+                }
+                .shadow(color: .black.opacity(0.22), radius: 6, x: edge.inward(2).width, y: 1)
         )
+        .environment(\.colorScheme, edge.isTop ? .light : systemScheme)
     }
 
     private func dash(_ color: Color) -> some View {
@@ -150,6 +161,10 @@ struct FanColumn: View {
     @State private var previewPointer: CGFloat = 0
     @State private var dragID: String?
     @State private var dragTarget: Int = 0
+    /// A tray that is kept open steps back once the pointer has left it, so what
+    /// lies underneath can be read.
+    @State private var dimmed = false
+    @State private var dimWork: DispatchWorkItem?
 
     private var isRevealed: Bool {
         deck.state != .rest && appeared
@@ -170,8 +185,7 @@ struct FanColumn: View {
     /// Level with its tab. A scrolled list has moved its tabs, so there the card
     /// follows the pointer; and it never runs off the end of the screen.
     private var previewStart: CGFloat {
-        let ideal = scrolls ? previewPointer - start - 20 : CGFloat(previewIndex) * layout.pitch
-            + (edge.isTop ? DeckGeom.trayPad : 0)
+        let ideal = scrolls ? previewPointer - start - 20 : layout.offset(previewIndex)
         let card = edge.isTop ? DeckGeom.previewWidth : DeckGeom.previewHeight
         return min(ideal, layout.panelHeight - start - card - 10)
     }
@@ -256,6 +270,7 @@ struct FanColumn: View {
         let gap = DeckGeom.trayGap
         let height = DeckGeom.trayHeight + gap
         let room = length - DeckGeom.trayPad * 2 - DeckGeom.trayControls
+            - (hiddenCount > 0 ? layout.moreHeight : 0)
         return HStack(spacing: 0) {
             if scrolls {
                 ScrollView(.horizontal, showsIndicators: false) { trayItems }
@@ -270,8 +285,9 @@ struct FanColumn: View {
                 trayItems
             }
             if hiddenCount > 0 {
-                TrayButton(help: L10n.plural("notes.more", hiddenCount), width: layout.moreHeight,
-                           action: { deck.showAll = true }) { Text("+\(hiddenCount)") }
+                TrayButton(help: moreHelp, width: layout.moreHeight, action: toggleShowAll) {
+                    if deck.showAll { Image(systemName: "chevron.left") } else { Text("+\(hiddenCount)") }
+                }
             }
             Rectangle().fill(TrayInk.color.opacity(0.16))
                 .frame(width: 1, height: DeckGeom.trayItemHeight * 0.6)
@@ -293,8 +309,7 @@ struct FanColumn: View {
         // so a pointer thrown against the top of the screen still hits them.
         .mask { shape.padding(.top, isRevealed ? gap : 1) }
         .background {
-            // Starts as the pill's black and warms to paper as it opens.
-            shape.fill(isRevealed ? TrayInk.paper.opacity(0.86) : Color.black.opacity(0.55))
+            shape.fill(TrayInk.paper.opacity(0.86))
                 .background(shape.fill(.ultraThinMaterial))
                 .overlay(shape.strokeBorder(.white.opacity(0.7), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.24), radius: 11, y: 4)
@@ -308,18 +323,42 @@ struct FanColumn: View {
         .opacity(isRevealed ? 1 : 0)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isRevealed)
         .frame(width: length, height: height, alignment: .top)
+        .opacity(dimmed ? 0.35 : 1)
+        .animation(.easeInOut(duration: dimmed ? 0.5 : 0.12), value: dimmed)
+        .onHover { $0 ? wake() : scheduleDim() }
+        .onAppear { scheduleDim() }
+        .onChange(of: deck.keptOpen) { _, _ in scheduleDim() }
+        .onChange(of: deck.state) { _, _ in scheduleDim() }
+        .onDisappear { dimWork?.cancel() }
+    }
+
+    private func wake() {
+        dimWork?.cancel()
+        dimmed = false
+    }
+
+    private func scheduleDim() {
+        wake()
+        guard deck.keptOpen else { return }
+        let work = DispatchWorkItem {
+            guard deck.keptOpen, deck.state == .fan else { return }
+            if deck.isDragging || deck.previewShowing || controller.pointerInHotZone { scheduleDim(); return }
+            dimmed = true
+        }
+        dimWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Settings.trayDimDelay, execute: work)
     }
 
     private var trayItems: some View {
         HStack(spacing: 0) {
             if notes.isEmpty {
-                TrayButton(help: L10n.text("help.new_note"), width: layout.pitch,
+                TrayButton(help: L10n.text("help.new_note"), width: layout.length(0),
                            action: { (NSApp.delegate as? AppDelegate)?.newNote() }) {
                     Text(L10n.text("note.new_tab"))
                 }
             }
             ForEach(Array(notes.enumerated()), id: \.element.id) { idx, note in
-                TrayItem(note: note, width: layout.pitch, showsTitle: deck.style != .compact,
+                TrayItem(note: note, width: layout.length(idx), showsTitle: deck.style != .compact,
                          lifted: dragID == note.id,
                          action: { open(note) },
                          onDragChanged: { dragMoved(note, from: idx, by: $0) },
@@ -406,9 +445,8 @@ struct FanColumn: View {
                 .staged(index: idx, total: total, revealed: isRevealed, edge: edge)
             }
             if hiddenCount > 0 {
-                MoreTab(count: hiddenCount, height: layout.moreHeight, edge: edge) {
-                    deck.showAll = true
-                }
+                MoreTab(count: hiddenCount, height: layout.moreHeight, edge: edge,
+                        isOpen: deck.showAll, help: moreHelp, action: toggleShowAll)
                 .padding(edge.along, layout.moreGap - layout.spacing)   // undo the lap
                 .staged(index: notes.count, total: total, revealed: isRevealed, edge: edge)
             }
@@ -420,6 +458,17 @@ struct FanColumn: View {
                 .staged(index: notes.count + (hiddenCount > 0 ? 1 : 0) + 1, total: total, revealed: isRevealed, edge: edge)
         }
         .frame(width: DeckGeom.tabWidth)
+    }
+
+    private var moreHelp: String {
+        deck.showAll ? L10n.text("help.show_fewer") : L10n.plural("notes.more", hiddenCount)
+    }
+
+    /// Both ways: a deck that is kept open never folds, so nothing else would ever
+    /// put the full list away again.
+    private func toggleShowAll() {
+        previewNoteID = nil
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) { deck.showAll.toggle() }
     }
 
     private func handleHover(note: Note, inside: Bool) {
@@ -493,10 +542,15 @@ struct FanColumn: View {
     /// pointer jitter flips the answer back and forth every frame, and each flip
     /// animates a whole row of tabs. That oscillation is the flashing.
     private func target(from: Int, dy: CGFloat) -> Int {
-        let pitch = max(1, layout.pitch)
-        let raw = dy / pitch
-        let slots = raw > 0 ? Int(floor(raw + 0.4)) : Int(ceil(raw - 0.4))
-        return min(max(0, from + slots), notes.count - 1)
+        // Slot by slot, because chips in the top tray differ in width.
+        let step = dy > 0 ? 1 : -1
+        var to = from
+        var left = abs(dy)
+        while notes.indices.contains(to + step), left > layout.length(to + step) * 0.6 {
+            to += step
+            left -= layout.length(to)
+        }
+        return to
     }
 
     /// The other tabs step aside as the dragged one passes, so the gap you are
@@ -504,8 +558,8 @@ struct FanColumn: View {
     private func shift(_ index: Int) -> CGFloat {
         guard let from = dragFrom, index != from else { return 0 }
         let to = dragTarget
-        if from < to, index > from, index <= to { return -layout.pitch }
-        if from > to, index < from, index >= to { return layout.pitch }
+        if from < to, index > from, index <= to { return -layout.length(from) }
+        if from > to, index < from, index >= to { return layout.length(from) }
         return 0
     }
 
@@ -852,7 +906,7 @@ struct NotePreviewCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(note.palette.dash)
+                        .fill(edge.isTop ? note.palette.chip : note.palette.dash)
                         .frame(width: 7, height: 7)
                     Text(note.displayTitle)
                         .font(.system(size: 11.5, weight: .bold))
@@ -931,6 +985,8 @@ struct MoreTab: View {
     let count: Int
     let height: CGFloat
     let edge: DeckEdge
+    let isOpen: Bool
+    let help: String
     let action: () -> Void
 
     var body: some View {
@@ -940,7 +996,7 @@ struct MoreTab: View {
                 edgeTabShape(edge, radius: 9)
                     .fill(.ultraThinMaterial)
                     .shadow(color: .black.opacity(0.18), radius: 5, x: edge.inward(2).width, y: 1)
-                Text("+\(count)")
+                Group { if isOpen { Image(systemName: "chevron.up") } else { Text("+\(count)") } }
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
@@ -948,7 +1004,7 @@ struct MoreTab: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(TabPressStyle())
-        .help(L10n.plural("notes.more", count))
+        .help(help)
     }
 }
 

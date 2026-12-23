@@ -350,6 +350,8 @@ enum Settings {
     /// How long the deck may sit untouched before it tidies itself away.
     static let fanIdleTimeout: TimeInterval = 4
     static let noteIdleTimeout: TimeInterval = 60
+    /// How long a kept-open top tray stays solid once the pointer has left it.
+    static let trayDimDelay: TimeInterval = 2
 
     /// Keep the deck fanned out instead of letting it fall back to the pill.
     /// Only the *resting* state changes — notes still open and tidy away as usual.

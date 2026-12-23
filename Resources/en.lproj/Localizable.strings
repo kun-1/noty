@@ -77,6 +77,7 @@
 "help.pick_colour" = "Cycle colour · right-click to pick";
 "help.pin" = "Pin so it stays open  ⌘P";
 "help.settings" = "Settings  ⌘,";
+"help.show_fewer" = "Show fewer";
 "help.task" = "Task  ⌘T";
 "help.text_direction" = "Text direction: %@";
 "help.unpin" = "Unpin — ⌘P";
@@ -154,6 +155,8 @@
 "settings.deck.drag_help" = "Hold ⌥ Option and drag the pill to move it to any screen, along any edge — left, right, or top.";
 "settings.deck.edge" = "Edge";
 "settings.deck.edge_top_help" = "Each display keeps its own position. Along the top, the deck stays in the middle stretch, clear of the menus on the left and the status icons on the right.";
+"settings.deck.measure_menus" = "Measure app menus exactly…";
+"settings.deck.measure_menus_help" = "Needs Accessibility access. Noty uses it only to read how wide the front app's menus are.";
 "settings.deck.hover_open" = "Open a note by hovering its tab";
 "settings.deck.hover_open_help" = "Rest on a tab and it opens, no click needed. Off by default.";
 "settings.deck.hover_preview" = "Show preview on hover";

@@ -128,6 +128,19 @@ struct DeckLayout {
     var cap: CGFloat
     /// Along the top the deck is one flat tray, not a stack of overlapping tabs.
     var isTray = false
+    /// Tray only: each chip's own width.
+    var widths: [CGFloat] = []
+    /// Tray only: the stretch of the menu bar that is safe to cover.
+    var band: ClosedRange<CGFloat> = 0...0
+
+    /// Room item `index` takes up along the edge.
+    func length(_ index: Int) -> CGFloat {
+        isTray ? (widths.indices.contains(index) ? widths[index] : 0) : pitch
+    }
+    /// Where item `index` begins, from the start of the fan.
+    func offset(_ index: Int) -> CGFloat {
+        isTray ? DeckGeom.trayPad + widths.prefix(index).reduce(0, +) : CGFloat(index) * pitch
+    }
 
     /// Negative for shingled tabs — VStack spacing that produces the overlap.
     var spacing: CGFloat { pitch - itemHeight }
@@ -135,7 +148,7 @@ struct DeckLayout {
     var stackHeight: CGFloat {
         guard count > 0 else { return 0 }
         if isTray {
-            return DeckGeom.trayPad * 2 + CGFloat(count) * pitch
+            return DeckGeom.trayPad * 2 + widths.reduce(0, +)
                 + (hasMore ? moreGap + moreHeight : 0) + DeckGeom.trayControls
         }
         return CGFloat(count - 1) * pitch + itemHeight
@@ -239,24 +252,43 @@ enum DeckGeom {
         return ceil((title as NSString).size(withAttributes: [.font: font]).width) + 2
     }
 
+    /// Trims the widest until everything fits, leaving short ones alone.
+    static func fit(_ widths: [CGFloat], into room: CGFloat) -> [CGFloat] {
+        guard widths.reduce(0, +) > room else { return widths }
+        var left = max(0, room)
+        var limit: CGFloat = 0
+        for (i, w) in widths.sorted().enumerated() {
+            limit = left / CGFloat(widths.count - i)
+            if w > limit { break }
+            left -= w
+        }
+        return widths.map { min($0, limit.rounded(.down)) }
+    }
+
     private static func tray(panelLength: CGFloat, notes: [Note], hasMore: Bool,
-                             scrolls: Bool, style: DeckStyle) -> DeckLayout {
-        let cap = max(140, panelLength * topShare)
+                             scrolls: Bool, style: DeckStyle, menusEnd: CGFloat?) -> DeckLayout {
+        let band = topBand(panelLength, menusEnd: menusEnd)
+        let cap = band.upperBound - band.lowerBound
         let n = max(1, notes.count)
         var lay = DeckLayout(itemHeight: 0, pitch: 0, moreGap: 0, moreHeight: t(36), count: n,
-                             hasMore: hasMore, panelHeight: panelLength, cap: cap, isTray: true)
+                             hasMore: hasMore, panelHeight: panelLength, cap: cap, isTray: true,
+                             band: band)
         if style == .compact {
-            lay.pitch = t(24)
+            lay.widths = Array(repeating: t(24), count: n)
         } else {
-            let titles = notes.isEmpty ? [L10n.text("note.new_tab")] : notes.map(\.displayTitle)
-            let longest = titles.map(trayLabelWidth).max() ?? 0
-            lay.pitch = min(t(136), max(t(58), longest + trayItemChrome))
-            // Five notes share the room there is; the full list scrolls instead.
-            if !scrolls, lay.stackHeight > cap {
-                lay.pitch = max(t(40), lay.pitch - (lay.stackHeight - cap) / CGFloat(n))
+            lay.widths = notes.isEmpty
+                ? [trayLabelWidth(L10n.text("note.new_tab")) + trayItemChrome]
+                : notes.map { note in
+                    let pin = note.pinned ? trayFontSize * 0.7 + trayItemGap + 2 : 0
+                    return min(t(210), max(t(52), trayLabelWidth(note.displayTitle) + trayItemChrome + pin))
+                }
+            // Five notes share the room there is, the long titles giving way
+            // first; the full list scrolls instead.
+            if !scrolls {
+                let room = cap - (lay.stackHeight - lay.widths.reduce(0, +))
+                lay.widths = fit(lay.widths, into: room)
             }
         }
-        lay.itemHeight = lay.pitch
         return lay
     }
     static let previewGap: CGFloat = 10
@@ -329,7 +361,25 @@ enum DeckGeom {
     static func fanStart(_ lay: DeckLayout, dock: DeckDock, noteCount: Int) -> CGFloat {
         let length = dock.edge.isTop ? min(lay.stackHeight, lay.cap) : lay.stackHeight
         let ideal = pillCenter(lay, dock: dock, noteCount: noteCount) - length / 2
+        if let band = usableBand(lay, dock: dock, noteCount: noteCount) {
+            return min(max(band.lowerBound, ideal), max(band.lowerBound, band.upperBound - length))
+        }
         return min(max(12, ideal), max(12, lay.panelHeight - length - 12))
+    }
+
+    /// The safe stretch only binds a deck that lives in it. One dragged out over
+    /// the menus was put there on purpose.
+    private static func usableBand(_ lay: DeckLayout, dock: DeckDock,
+                                   noteCount: Int) -> ClosedRange<CGFloat>? {
+        guard lay.isTray, abs(dock.x - 0.5) < topShare / 2 else { return nil }
+        return lay.band
+    }
+
+    /// The middle of the top edge, less whatever the current app's menus take.
+    static func topBand(_ panelLength: CGFloat, menusEnd: CGFloat?) -> ClosedRange<CGFloat> {
+        let upper = panelLength * (1 + topShare) / 2
+        let lower = max(panelLength * (1 - topShare) / 2, (menusEnd ?? 0) + 10)
+        return min(lower, upper - 320)...upper
     }
 
     private static func pillCenter(_ lay: DeckLayout, dock: DeckDock, noteCount: Int) -> CGFloat {
@@ -341,10 +391,15 @@ enum DeckGeom {
     /// within the stretch the deck keeps to.
     static func noteStart(_ lay: DeckLayout, dock: DeckDock, noteCount: Int,
                           index: Int, length: CGFloat) -> CGFloat {
-        let strip = index == lay.count - 1 ? lay.itemHeight : lay.pitch
-        let tab = fanStart(lay, dock: dock, noteCount: noteCount) + CGFloat(index) * lay.pitch + strip / 2
+        let strip = lay.isTray ? lay.length(index) : (index == lay.count - 1 ? lay.itemHeight : lay.pitch)
+        let tab = fanStart(lay, dock: dock, noteCount: noteCount) + lay.offset(index) + strip / 2
         var start = tab - length / 2
-        if dock.edge.isTop {
+        if let band = usableBand(lay, dock: dock, noteCount: noteCount) {
+            let room = band.upperBound - band.lowerBound - length
+            // Too big for the stretch: spill evenly rather than all to one side.
+            start = room >= 0 ? min(max(start, band.lowerBound), band.upperBound - length)
+                              : band.lowerBound + room / 2
+        } else if dock.edge.isTop {
             let center = pillCenter(lay, dock: dock, noteCount: noteCount)
             let slack = max(0, lay.cap - length) / 2
             start = min(max(start, center - length / 2 - slack), center - length / 2 + slack)
@@ -355,15 +410,15 @@ enum DeckGeom {
     /// Metrics for the notes a deck is currently showing. The view draws from
     /// this and the controller hit-tests against it, so the two cannot disagree.
     static func layout(panelLength: CGFloat, edge: DeckEdge, active: [Note], showAll: Bool,
-                       style: DeckStyle) -> DeckLayout {
+                       style: DeckStyle, menusEnd: CGFloat?) -> DeckLayout {
         let visible = showAll ? active : Array(active.prefix(Settings.fanLimit))
         if edge.isTop {
             return tray(panelLength: panelLength, notes: visible,
-                        hasMore: !showAll && active.count > Settings.fanLimit,
-                        scrolls: showAll, style: style)
+                        hasMore: active.count > Settings.fanLimit,
+                        scrolls: showAll, style: style, menusEnd: menusEnd)
         }
         return layout(panelHeight: panelLength, count: max(1, visible.count),
-                      hasMore: !showAll && active.count > Settings.fanLimit, style: style,
+                      hasMore: active.count > Settings.fanLimit, style: style,
                       longestLabel: visible.map { labelWidth($0.displayTitle) }.max() ?? 0)
     }
 

@@ -707,14 +707,14 @@ struct NoteEditorView: View {
     /// own and the label clipped into it, or the background bleeds across the note.
     private var gutter: some View {
         Rectangle()
-            .fill(edge.isTop ? pal.paper : pal.tab)
+            .fill(edge.isTop ? pal.chip : pal.tab)
             .frame(width: edge.isTop ? nil : DeckGeom.gutterWidth,
                    height: edge.isTop ? 18 : nil)
             .overlay {
                 if edge.isTop {
                     // The title is upright just below; repeating it here only
                     // clutters. A grip says what this strip is for.
-                    Capsule().fill(pal.ink.opacity(0.22)).frame(width: 36, height: 4)
+                    Capsule().fill(pal.ink.opacity(0.28)).frame(width: 36, height: 4)
                 } else {
                     Text(note.displayTitle.uppercased())
                         .font(Ink.tabFont)
