@@ -7,10 +7,16 @@ final class NoteStore: ObservableObject {
     static let shared = NoteStore()
 
     @Published private(set) var notes: [Note] = []
+    /// Deleted notes, newest first. Kept apart from `notes`, so nothing that lists,
+    /// searches or exports notes has to know about them.
+    @Published private(set) var trash: [Note] = []
+    /// Why the notes could not be read. Nothing is shown or saved while it is set.
+    private(set) var loadError: Error?
     /// Set when a note is deleted, cleared after the 10 s undo window elapses.
     @Published var pendingUndo: PendingDelete?
 
-    private let store = Store()
+    private let store: Store
+    private let support: URL
     private var undoTimer: Timer?
 
     struct PendingDelete: Equatable {
@@ -18,11 +24,43 @@ final class NoteStore: ObservableObject {
         let deadline: Date
     }
 
-    private init() {
-        notes = store.load()
+    static let trashDays = 30
+
+    /// Anything but the shared store is for tests, on a folder of their own.
+    init(support: URL = Paths.support) {
+        let database = support.appendingPathComponent("notes.db")
+        let crypto = support == Paths.support ? Crypto.shared
+            : Crypto(keyURL: support.appendingPathComponent("note.key")) { !Store.holdsNotes(at: database) }
+        self.support = support
+        store = Store(dbURL: database, crypto: crypto)
+        do {
+            do { try read() } catch let error as StorageError where error.isAboutKey {
+                guard KeyRecovery.restoreCopy(in: support) else { throw error }
+                crypto.forget()
+                try read()
+            }
+        } catch {
+            NSLog("Noty: notes not loaded — \(error.localizedDescription)")
+            loadError = error
+            store.isReadOnly = true
+            return
+        }
         migrateIndependentTitles()
-        if notes.isEmpty { seedWelcomeNote() }
+        purgeTrash()
+        if notes.isEmpty, trash.isEmpty, store.unreadable.isEmpty { seedWelcomeNote() }
+        if store.unreadable.isEmpty { KeyRecovery.saveCopy(in: support) }
     }
+
+    private func read() throws {
+        let all = try store.load()
+        notes = all.filter { $0.deletedAt == nil }
+        trash = all.filter { $0.deletedAt != nil }.sorted { $0.deletedAt! > $1.deletedAt! }
+    }
+
+    /// Notes that are in the database but would not open.
+    var unreadable: Set<String> { store.unreadable }
+
+    func close() { store.close() }
 
     // MARK: Derived collections
 
@@ -30,6 +68,7 @@ final class NoteStore: ObservableObject {
     var archived: [Note] { notes.filter { $0.archived }.sorted { $0.modified > $1.modified } }
 
     func note(id: String) -> Note? { notes.first { $0.id == id } }
+    func trashed(id: String) -> Note? { trash.first { $0.id == id } }
 
     private func migrateIndependentTitles() {
         let key = "independentTitlesV1"
@@ -43,7 +82,7 @@ final class NoteStore: ObservableObject {
         // The backup uses the existing encrypted database format and includes
         // archived notes. If it cannot be written, leave the live data alone.
         do {
-            let directory = Paths.support.appendingPathComponent("Backups", isDirectory: true)
+            let directory = support.appendingPathComponent("Backups", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try store.backup(to: directory.appendingPathComponent("before-independent-titles-\(UUID().uuidString).db"))
         } catch {
@@ -79,6 +118,10 @@ final class NoteStore: ObservableObject {
     }
 
     func updateTitle(id: String, title: String) {
+        if let i = trash.firstIndex(where: { $0.id == id }), trash[i].title != title {
+            trash[i].title = title
+            store.upsert(trash[i])
+        }
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
         guard notes[i].title != title else { return }
         notes[i].title = title
@@ -87,6 +130,11 @@ final class NoteStore: ObservableObject {
     }
 
     func updateBody(id: String, body: String) {
+        // The editor saves as it closes, which is after its note was deleted.
+        if let i = trash.firstIndex(where: { $0.id == id }), trash[i].body != body {
+            trash[i].body = body
+            store.upsert(trash[i])
+        }
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
         guard notes[i].body != body else { return }
         notes[i].body = body
@@ -135,12 +183,21 @@ final class NoteStore: ObservableObject {
         store.upsert(notes[i])
     }
 
-    /// Removes the note but keeps it recoverable for ten seconds.
+    /// Moves the note to the trash, with ten seconds to undo on the spot. A note
+    /// with nothing in it is simply gone; it would only be litter there.
     func delete(id: String) {
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
         let doomed = notes[i]
         notes.remove(at: i)
-        store.delete(id: id)
+        if doomed.isEmpty {
+            store.delete(id: id)
+        } else {
+            var note = doomed
+            note.deletedAt = Date()
+            trash.insert(note, at: 0)
+            store.upsert(note)
+        }
+        purgeTrash()
         pendingUndo = PendingDelete(note: doomed, deadline: Date().addingTimeInterval(10))
         undoTimer?.invalidate()
         undoTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
@@ -151,9 +208,33 @@ final class NoteStore: ObservableObject {
     func undoDelete() {
         guard let p = pendingUndo else { return }
         undoTimer?.invalidate()
+        pendingUndo = nil
+        guard trashed(id: p.note.id) == nil else { return restore(id: p.note.id) }
         notes.append(p.note)
         store.upsert(p.note)
-        pendingUndo = nil
+    }
+
+    // MARK: Trash
+
+    /// Back to where it was, in the deck or in the archive.
+    func restore(id: String) {
+        guard let i = trash.firstIndex(where: { $0.id == id }) else { return }
+        var note = trash.remove(at: i)
+        note.deletedAt = nil
+        notes.append(note)
+        store.upsert(note)
+        if pendingUndo?.note.id == id { pendingUndo = nil }
+    }
+
+    func deleteForever(_ ids: [String]) {
+        if let pending = pendingUndo, ids.contains(pending.note.id) { pendingUndo = nil }
+        trash.removeAll { ids.contains($0.id) }
+        ids.forEach { store.delete(id: $0) }
+    }
+
+    private func purgeTrash() {
+        let old = trash.filter { $0.trashDaysLeft <= 0 }.map(\.id)
+        if !old.isEmpty { deleteForever(old) }
     }
 
     /// Move a note `slots` positions up or down the deck, rewriting the order
@@ -195,7 +276,9 @@ final class NoteStore: ObservableObject {
         var base = (notes.map(\.order).min() ?? 0) - 1
         for var n in incoming {
             n.separateLegacyTitle()
-            if notes.contains(where: { $0.id == n.id }) { n.id = UUID().uuidString }
+            if note(id: n.id) != nil || trashed(id: n.id) != nil || unreadable.contains(n.id) {
+                n.id = UUID().uuidString
+            }
             n.order = base
             base -= 1
             notes.append(n)
@@ -207,5 +290,13 @@ final class NoteStore: ObservableObject {
 
     private func seedWelcomeNote() {
         create(body: L10n.text("welcome.note_body"))
+    }
+}
+
+extension Note {
+    /// Whole days until the trash lets go of it.
+    var trashDaysLeft: Int {
+        guard let deletedAt else { return NoteStore.trashDays }
+        return Int(ceil(Double(NoteStore.trashDays) - Date().timeIntervalSince(deletedAt) / 86400))
     }
 }

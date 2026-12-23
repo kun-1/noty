@@ -229,6 +229,12 @@ enum Settings {
         set { setShortcut("scClip", newValue) }
     }
 
+    /// ⌃⌥⌘F. ⌥⌘F is taken in Safari, Mail and most editors.
+    static var scSearch: Shortcut {
+        get { shortcut("scSearch", default: Shortcut(keyCode: 3, modifiers: 4096 | 2048 | 256)) }
+        set { setShortcut("scSearch", newValue) }
+    }
+
     /// The note clips go to while none is torn off.
     static var clipNoteID: String? {
         get { d.string(forKey: "clipNoteID") }

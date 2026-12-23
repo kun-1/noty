@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 import AppKit
-import CryptoKit
 
 // MARK: - Paths
 
@@ -14,41 +13,6 @@ enum Paths {
     }()
     static var db: URL { support.appendingPathComponent("notes.db") }
     static var key: URL { support.appendingPathComponent("note.key") }
-}
-
-// MARK: - Crypto (AES-GCM for note bodies)
-
-enum Crypto {
-    private static let key: SymmetricKey = {
-        if let d = try? Data(contentsOf: Paths.key), d.count == 32 {
-            return SymmetricKey(data: d)
-        }
-        let k = SymmetricKey(size: .bits256)
-        let d = k.withUnsafeBytes { Data($0) }
-        try? d.write(to: Paths.key, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
-                                               ofItemAtPath: Paths.key.path)
-        return k
-    }()
-
-    static func seal(_ text: String) -> Data {
-        (try? sealData(Data(text.utf8))) ?? Data()
-    }
-
-    static func sealData(_ data: Data) throws -> Data {
-        try AES.GCM.seal(data, using: key).combined!
-    }
-
-    static func openData(_ data: Data) throws -> Data {
-        try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
-    }
-
-    static func open(_ data: Data) -> String {
-        guard !data.isEmpty,
-              let box = try? AES.GCM.SealedBox(combined: data),
-              let plain = try? AES.GCM.open(box, using: key) else { return "" }
-        return String(decoding: plain, as: UTF8.self)
-    }
 }
 
 // MARK: - Palette
@@ -328,6 +292,12 @@ struct Note: Identifiable, Hashable {
     var pinned: Bool = false
     var textDirection: NoteTextDirection = .automatic
     var order: Double = 0
+    /// Set while the note is in the trash.
+    var deletedAt: Date?
+
+    var isEmpty: Bool {
+        (title + body).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var palette: NoteColor { NoteColor.at(color) }
 

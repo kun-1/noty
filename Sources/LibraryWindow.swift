@@ -5,12 +5,14 @@ import Combine
 enum LibraryMode: String, CaseIterable, Identifiable {
     case all = "All Notes"
     case archive = "Archive"
+    case trash = "Trash"
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .all: L10n.text("library.all_notes")
         case .archive: L10n.text("library.archive")
+        case .trash: L10n.text("library.trash")
         }
     }
 }
@@ -31,8 +33,13 @@ final class LibraryWindow: NSObject, NSWindowDelegate {
 
     var isOpen: Bool { window?.isVisible ?? false }
 
-    func show(mode: LibraryMode) {
+    func show(mode: LibraryMode, selecting id: String? = nil, at word: String? = nil) {
         model.mode = mode
+        if let id {
+            model.query = ""
+            model.selection = id
+            model.bridge.landOn = word
+        }
         if model.selection == nil { model.selection = currentList().first?.id }
 
         if window == nil {
@@ -51,10 +58,23 @@ final class LibraryWindow: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+        if let id { land(on: id, attempts: 60) }
+    }
+
+    /// The editor for a newly selected note mounts some frames later.
+    private func land(on id: String, attempts: Int) {
+        let bridge = model.bridge
+        if bridge.noteID == id, bridge.textView?.window === window, bridge.textView?.string.isEmpty == false {
+            return bridge.focusText()
+        }
+        guard attempts > 0, model.selection == id else { bridge.landOn = nil; return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+            self?.land(on: id, attempts: attempts - 1)
+        }
     }
 
     private func currentList() -> [Note] {
-        model.mode == .all ? NoteStore.shared.active : NoteStore.shared.archived
+        NoteStore.shared.list(model.mode)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -70,7 +90,7 @@ struct LibraryView: View {
     @ObservedObject var model: LibraryModel
     @ObservedObject var store = NoteStore.shared
 
-    private var source: [Note] { model.mode == .all ? store.active : store.archived }
+    private var source: [Note] { store.list(model.mode) }
 
     private var filtered: [Note] {
         let q = model.query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -82,7 +102,7 @@ struct LibraryView: View {
 
     private var selected: Note? {
         guard let id = model.selection else { return nil }
-        return store.note(id: id)
+        return model.mode == .trash ? store.trashed(id: id) : store.note(id: id)
     }
 
     var body: some View {
@@ -96,10 +116,11 @@ struct LibraryView: View {
         }
         .frame(minWidth: 720, minHeight: 420)
         .onChange(of: model.mode) { _, _ in
-            model.selection = filtered.first?.id
+            // Opened on a particular note, the selection is already right.
+            if !filtered.contains(where: { $0.id == model.selection }) { model.selection = filtered.first?.id }
         }
         .onAppear {
-            if model.selection == nil || store.note(id: model.selection!) == nil {
+            if selected == nil {
                 model.selection = filtered.first?.id
             }
         }
@@ -138,12 +159,12 @@ struct LibraryView: View {
 
             if filtered.isEmpty {
                 VStack(spacing: 6) {
-                    Image(systemName: model.mode == .all ? "note.text" : "archivebox")
+                    Image(systemName: model.mode == .all ? "note.text" : (model.mode == .trash ? "trash" : "archivebox"))
                         .font(.system(size: 22)).foregroundStyle(.quaternary)
                     Text(model.query.isEmpty
                          ? (model.mode == .all
                             ? L10n.text("library.no_notes")
-                            : L10n.text("library.no_archive"))
+                            : L10n.text(model.mode == .trash ? "library.no_trash" : "library.no_archive"))
                          : L10n.text("library.no_matches"))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
@@ -156,6 +177,18 @@ struct LibraryView: View {
                 .scrollContentBackground(.hidden)
             }
 
+            if model.mode == .trash, !store.trash.isEmpty {
+                Divider()
+                HStack {
+                    Text(L10n.format("trash.note", NoteStore.trashDays))
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n.text("trash.empty")) { confirmDeletion(of: store.trash.map(\.id)) }
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+            }
             Divider()
             HStack(spacing: 12) {
                 Button {
@@ -211,7 +244,7 @@ struct LibraryView: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
                 HStack(spacing: 5) {
-                    Text(Fmt.ago(note.modified))
+                    Text(note.deletedAt == nil ? Fmt.ago(note.modified) : L10n.format("trash.days_left", note.trashDaysLeft))
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                     if let p = note.taskProgress {
                         Label("\(p.done)/\(p.total)",
@@ -231,13 +264,19 @@ struct LibraryView: View {
         }
         .padding(.vertical, 3)
         .contextMenu {
-            if note.archived {
-                Button(L10n.text("action.restore")) { NoteStore.shared.setArchived(id: note.id, false) }
+            if note.deletedAt != nil {
+                Button(L10n.text("action.restore")) { NoteStore.shared.restore(id: note.id) }
+                Divider()
+                Button(L10n.text("trash.delete_forever")) { confirmDeletion(of: [note.id]) }
             } else {
-                Button(L10n.text("action.archive")) { NoteStore.shared.setArchived(id: note.id, true) }
+                if note.archived {
+                    Button(L10n.text("action.restore")) { NoteStore.shared.setArchived(id: note.id, false) }
+                } else {
+                    Button(L10n.text("action.archive")) { NoteStore.shared.setArchived(id: note.id, true) }
+                }
+                Divider()
+                Button(L10n.text("action.delete")) { NoteStore.shared.delete(id: note.id) }
             }
-            Divider()
-            Button(L10n.text("action.delete")) { NoteStore.shared.delete(id: note.id) }
         }
     }
 
@@ -245,7 +284,9 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if let note = selected {
+        if let note = selected, note.deletedAt != nil {
+            TrashDetail(note: note).id(note.id)
+        } else if let note = selected {
             LibraryDetail(note: note, bridge: model.bridge,
                           focusTitleOnAppear: model.titleFocusNoteID == note.id) {
                 if model.titleFocusNoteID == note.id { model.titleFocusNoteID = nil }
@@ -262,7 +303,58 @@ struct LibraryView: View {
     }
 }
 
+/// The one deletion that cannot be undone, so the only one that asks.
+private func confirmDeletion(of ids: [String]) {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = L10n.text(ids.count > 1 ? "trash.confirm_empty" : "trash.confirm_one")
+    alert.informativeText = L10n.text("trash.confirm_body")
+    alert.addButton(withTitle: L10n.text("trash.delete_forever")).hasDestructiveAction = true
+    alert.addButton(withTitle: L10n.text("action.cancel"))
+    if alert.runModal() == .alertFirstButtonReturn { NoteStore.shared.deleteForever(ids) }
+}
+
+extension NoteStore {
+    func list(_ mode: LibraryMode) -> [Note] {
+        switch mode {
+        case .all: active
+        case .archive: archived
+        case .trash: trash
+        }
+    }
+}
+
 // MARK: - Detail pane
+
+/// A deleted note can be read, but has to be put back before it can be edited.
+struct TrashDetail: View {
+    let note: Note
+    private var pal: NoteColor { note.palette }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Circle().fill(pal.dash).frame(width: 12, height: 12)
+                Text(note.displayTitle).font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(pal.ink).lineLimit(1)
+                Spacer()
+                Text(L10n.format("trash.days_left", note.trashDaysLeft))
+                    .font(.system(size: 10.5)).foregroundStyle(pal.ink.opacity(0.65))
+                Button(L10n.text("action.restore")) { NoteStore.shared.restore(id: note.id) }
+                    .controlSize(.small)
+                Button(L10n.text("trash.delete_forever")) { confirmDeletion(of: [note.id]) }
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 34)
+            .padding(.bottom, 10)
+            ScrollView { NoteReading(note: note, content: PreviewBlock.parse(note.body, limit: 5000)) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(pal.paper)
+        .environment(\.colorScheme, .light)
+    }
+}
 
 struct LibraryDetail: View {
     let note: Note

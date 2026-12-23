@@ -32,6 +32,11 @@ extension NSAttributedString.Key {
     /// Marks a bullet-list marker char (`-`/`*`/`+`) whose glyph is hidden so
     /// the fragment can paint a `•` in its place. Set to `true`.
     static let bulletMarker = NSAttributedString.Key("BulletListMarker")
+    /// NSColor — the full-width fill behind a fenced code block's lines. Not
+    /// `.backgroundColor`: AppKit paints that too, which doubles a translucent
+    /// fill, and inline code carries it, which made a line that merely starts
+    /// with inline code look like a block.
+    static let codeBlockFill = NSAttributedString.Key("CodeBlockFill")
     static let orderedMarker = NSAttributedString.Key("OrderedListMarker")
     /// CGFloat — natural image width; presence flags block as overlay-rendered.
     static let scrollableBlockNaturalWidth = NSAttributedString.Key("ScrollableBlockNaturalWidth")
@@ -189,9 +194,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 
     private var hasCodeBlockBackground: Bool {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
-        let bgColor = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor
-        guard let bgColor else { return false }
-        return isCodeBlockBackgroundColor(bgColor)
+        return ts.attribute(.codeBlockFill, at: range.location, effectiveRange: nil) != nil
     }
 
     private var hasThematicBreak: Bool {
@@ -234,8 +237,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
 
         // Only fenced code-block fragments get the full-width fill (first char must carry the code background).
-        guard let color = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor,
-              isCodeBlockBackgroundColor(color) else { return }
+        guard let color = ts.attribute(.codeBlockFill, at: range.location, effectiveRange: nil) as? NSColor
+        else { return }
 
         let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
 
@@ -251,7 +254,9 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         let rawY = point.y
         let rawMaxY = point.y + effectiveHeight
         let snappedY = floor(rawY * scale) / scale
-        let snappedMaxY = ceil(rawMaxY * scale) / scale
+        // Rounded the same way as the next line's top: overlapping by a pixel shows
+        // as a line across a translucent fill.
+        let snappedMaxY = floor(rawMaxY * scale) / scale
 
         // Draw full-width background, clipping out any active selection rects
         // so the system's blue selection highlight remains visible inside code blocks.
@@ -315,19 +320,6 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             }
         }
         return rects
-    }
-
-    private func isCodeBlockBackgroundColor(_ color: NSColor) -> Bool {
-        let highlighter = (textLayoutManager?.textContainer?.textView as? NativeTextView)?
-            .configuration.services.syntaxHighlighter
-            ?? PlainTextSyntaxHighlighter()
-        let currentBg = highlighter.backgroundColor()
-        guard let colorRGB = color.usingColorSpace(.deviceRGB),
-              let currentBgRGB = currentBg.usingColorSpace(.deviceRGB) else { return false }
-        let tolerance: CGFloat = 0.03
-        return abs(colorRGB.redComponent - currentBgRGB.redComponent) < tolerance &&
-               abs(colorRGB.greenComponent - currentBgRGB.greenComponent) < tolerance &&
-               abs(colorRGB.blueComponent - currentBgRGB.blueComponent) < tolerance
     }
 
     // MARK: - Line-Box Backgrounds

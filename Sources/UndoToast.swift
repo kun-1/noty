@@ -63,7 +63,7 @@ struct UndoToastView: View {
             .frame(width: 16, height: 16)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(L10n.text("undo.note_deleted")).font(.system(size: 12, weight: .medium))
+                Text(L10n.text(pending.note.isEmpty ? "undo.note_deleted" : "undo.note_trashed")).font(.system(size: 12, weight: .medium))
                 Text(pending.note.displayTitle)
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
             }

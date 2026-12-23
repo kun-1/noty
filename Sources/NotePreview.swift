@@ -10,7 +10,7 @@ enum PreviewBlock: Equatable {
     case task(line: Int, indent: Int, done: Bool, text: String)
     case item(indent: Int, marker: String, text: String)
     case quote(String)
-    case code(String)
+    case code(String, language: String)
     case table(header: [String], rows: [[String]], alignments: [NSTextAlignment])
     case image(String)
     case rule
@@ -19,8 +19,9 @@ enum PreviewBlock: Equatable {
     /// Enough to fill the card many times over; a very long note is for opening.
     static let limit = 150
 
-    static func parse(_ body: String) -> (blocks: [PreviewBlock], truncated: Bool) {
+    static func parse(_ body: String, limit: Int = PreviewBlock.limit) -> (blocks: [PreviewBlock], truncated: Bool) {
         let lines = body.components(separatedBy: "\n")
+        let numbers = OrderedLists.corrections(in: body)
         var blocks: [PreviewBlock] = []
         var i = 0
         while i < lines.count {
@@ -33,12 +34,13 @@ enum PreviewBlock: Equatable {
 
             if line.hasPrefix("```") || line.hasPrefix("~~~") {
                 let fence = String(line.prefix(3))
+                let language = line.drop { $0 == fence.first }.trimmingCharacters(in: .whitespaces)
                 var code: [String] = []
                 i += 1
                 while i < lines.count, !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(fence) {
                     code.append(lines[i]); i += 1
                 }
-                blocks.append(.code(code.joined(separator: "\n")))
+                blocks.append(.code(code.joined(separator: "\n"), language: language))
                 i += 1
                 continue
             }
@@ -55,13 +57,13 @@ enum PreviewBlock: Equatable {
                 }
             }
 
-            blocks.append(contentsOf: single(line, raw: raw, index: i))
+            blocks.append(contentsOf: single(line, raw: raw, index: i, number: numbers[i]))
             i += 1
         }
         return (blocks, false)
     }
 
-    private static func single(_ line: String, raw: String, index: Int) -> [PreviewBlock] {
+    private static func single(_ line: String, raw: String, index: Int, number: Int?) -> [PreviewBlock] {
         let columns = raw.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
         let indent = min(4, columns / 2)
         if let task = Tasks.parse(line) {
@@ -70,8 +72,8 @@ enum PreviewBlock: Equatable {
         if let m = match("^(#{1,6})\\s+(.*)$", line) { return [.heading(level: m[1].count, text: m[2])] }
         if line.range(of: "^([-*_])(\\s*\\1){2,}$", options: .regularExpression) != nil { return [.rule] }
         if let m = match("^[-*+]\\s+(.*)$", line) { return [.item(indent: indent, marker: "•", text: m[1])] }
-        if let m = match("^(\\d{1,4}[.)])\\s+(.*)$", line) {
-            return [.item(indent: indent, marker: m[1], text: m[2])]
+        if let m = match("^(\\d{1,4})([.)])\\s+(.*)$", line) {
+            return [.item(indent: indent, marker: (number.map(String.init) ?? m[1]) + m[2], text: m[3])]
         }
         if let m = match("^>+\\s?(.*)$", line) { return m[1].isEmpty ? [] : [.quote(m[1])] }
 
@@ -140,19 +142,7 @@ struct NotePreviewCard: View {
                     .foregroundStyle(ink.opacity(0.45))
                     .padding(14)
             } else {
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(content.blocks.enumerated()), id: \.offset) { index, block in
-                            PreviewBlockView(block: block, note: note, isFirst: index == 0)
-                        }
-                        if content.truncated {
-                            Text("…").font(.system(size: 13)).foregroundStyle(ink.opacity(0.5))
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                ScrollView(.vertical) { NoteReading(note: note, content: content) }
                 .scrollBounceBehavior(.basedOnSize)
                 // As tall as the note needs, up to the limit, then it scrolls.
                 .frame(maxHeight: DeckGeom.previewHeight - DeckGeom.previewHeader)
@@ -206,6 +196,26 @@ struct NotePreviewCard: View {
     }
 }
 
+/// A note laid out for reading: the preview card, and notes in the trash.
+struct NoteReading: View {
+    let note: Note
+    let content: (blocks: [PreviewBlock], truncated: Bool)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(content.blocks.enumerated()), id: \.offset) { index, block in
+                PreviewBlockView(block: block, note: note, isFirst: index == 0)
+            }
+            if content.truncated {
+                Text("…").font(.system(size: 13)).foregroundStyle(note.palette.ink.opacity(0.5))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct PreviewBlockView: View {
     let block: PreviewBlock
     let note: Note
@@ -235,8 +245,8 @@ private struct PreviewBlockView: View {
                 .overlay(alignment: .leading) {
                     Capsule().fill(ink.opacity(0.25)).frame(width: 3)
                 }
-        case .code(let source):
-            Text(source)
+        case .code(let source, let language):
+            Text(highlighted(source, language))
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundStyle(ink.opacity(0.88))
                 .padding(8)
@@ -260,6 +270,18 @@ private struct PreviewBlockView: View {
         case .text(let text):
             styled(text)
         }
+    }
+
+    private func highlighted(_ source: String, _ language: String) -> AttributedString {
+        guard let colored = NotySyntaxHighlighter(ink: NSColor(ink)).highlight(code: source, language: language)
+        else { return AttributedString(source) }
+        var out = AttributedString()
+        colored.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: colored.length)) { value, range, _ in
+            var piece = AttributedString(colored.attributedSubstring(from: range).string)
+            if let color = value as? NSColor { piece.foregroundColor = Color(nsColor: color) }
+            out += piece
+        }
+        return out
     }
 
     private func styled(_ text: String, size: CGFloat = size, weight: Font.Weight = .regular,

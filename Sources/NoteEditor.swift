@@ -10,6 +10,8 @@ final class EditorBridge: ObservableObject {
     weak var titleTextField: NSTextField?
     private var focusGeneration = 0
     @Published var matchCount = 0
+    /// Opened from a search: go to this instead of the end of the note, once.
+    var landOn: String?
 
     func cancelPendingBodyFocus() { focusGeneration &+= 1 }
 
@@ -120,7 +122,12 @@ final class EditorBridge: ObservableObject {
         focusGeneration &+= 1
         let generation = focusGeneration
         window.layoutIfNeeded()
-        Self.placeCaret(in: tv)
+        let target = landOn.flatMap { word -> NSRange? in
+            let found = (tv.string as NSString).range(of: word, options: SearchResults.options)
+            return found.location == NSNotFound ? nil : found
+        }
+        landOn = nil
+        Self.placeCaret(in: tv, at: target)
         window.makeFirstResponder(tv)
         NotyDiag.log("focusText firstResp=\(window.firstResponder?.className ?? "nil") sel=\(tv.selectedRange) len=\(tv.string.utf16.count) visibleOrigin=\(tv.enclosingScrollView?.contentView.bounds.origin ?? .zero)")
         // SwiftUI's hosting view can re-take first responder in the same
@@ -131,22 +138,31 @@ final class EditorBridge: ObservableObject {
                   self.focusGeneration == generation,
                   let w = tv.window else { return }
             w.makeFirstResponder(tv)
-            Self.placeCaret(in: tv)
+            Self.placeCaret(in: tv, at: target)
+            if let target {
+                (tv as? NativeTextView).map(NoteCaretFollowController.revealCaret)
+                tv.showFindIndicator(for: target)
+            }
             NotyDiag.log("focusText async1 firstResp=\(w.firstResponder?.className ?? "nil") sel=\(tv.selectedRange)")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0 / 60.0) { [weak self, weak tv] in
+            // The note may still have been growing to its size a moment ago.
+            if target != nil, let tv = tv as? NativeTextView, self?.textView === tv, self?.focusGeneration == generation {
+                NoteCaretFollowController.revealCaret(in: tv)
+            }
             guard let self, let tv = tv, self.textView === tv,
                   self.focusGeneration == generation,
                   let w = tv.window, w.firstResponder !== tv else { return }
             w.makeFirstResponder(tv)
-            Self.placeCaret(in: tv)
+            Self.placeCaret(in: tv, at: target)
             NotyDiag.log("focusText async3 firstResp=\(w.firstResponder?.className ?? "nil") sel=\(tv.selectedRange)")
         }
     }
 
-    private static func placeCaret(in tv: NSTextView) {
+    private static func placeCaret(in tv: NSTextView, at target: NSRange?) {
         let totalLen = tv.string.utf16.count
-        tv.selectedRange = NSRange(location: totalLen, length: 0)
+        // After the match, not over it: the next key typed must not replace it.
+        tv.selectedRange = NSRange(location: min(totalLen, target.map(NSMaxRange) ?? totalLen), length: 0)
         // Reading `layoutManager` on a TextKit 2 view switches it permanently
         // to TextKit 1. That drops the engine's custom drawing fragments while
         // its source text remains hidden, leaving blank checkboxes/formulas.
@@ -423,6 +439,7 @@ struct NoteTextView: View {
         var configuration = MarkdownEditorConfiguration.default
         configuration.theme = theme
         configuration.services.latex = NotyLatexRenderer()
+        configuration.services.syntaxHighlighter = NotySyntaxHighlighter(ink: ink)
         configuration.services.images = NotyImageProvider()
         configuration.imageEmbed.minimumWidth = 1
         let rhythm = Settings.noteRhythm

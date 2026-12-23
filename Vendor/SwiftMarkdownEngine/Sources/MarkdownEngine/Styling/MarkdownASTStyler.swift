@@ -290,6 +290,21 @@ enum MarkdownASTStyler {
         return counters
     }
 
+    /// Where the source's own number differs from the one drawn over it: the digits
+    /// of each such marker, and the number that belongs there. For anything that
+    /// hands the text on without drawing it.
+    static func orderedNumberCorrections(in text: String,
+                                         registry: ExtensionRegistry = .empty) -> [(range: NSRange, number: Int)] {
+        let ns = text as NSString
+        let numbers = computeOrderedDisplayNumbers(blocks: DocumentAST.parse(text, registry: registry), ns: ns)
+        return numbers.sorted { $0.key < $1.key }.compactMap { location, number in
+            var end = location
+            while end < ns.length, (0x30...0x39).contains(ns.character(at: end)) { end += 1 }
+            let digits = NSRange(location: location, length: end - location)
+            return digits.length > 0 && Int(ns.substring(with: digits)) != number ? (digits, number) : nil
+        }
+    }
+
     private static func computeOrderedDisplayNumbers(blocks: [BlockNode], ns: NSString) -> [Int: Int] {
         var result: [Int: Int] = [:]
         var counters: [Int: Int] = [:]
@@ -798,7 +813,7 @@ enum MarkdownASTStyler {
     private static func styleCodeBlock(range: NSRange, ctx: Ctx, into attrs: inout [StyledRange]) {
         let parts = codeBlockParts(range, ctx.ns)
         attrs.append((parts.codeRange, [
-            .font: ctx.codeFont, .backgroundColor: ctx.codeBackground, .paragraphStyle: ctx.codeParagraphStyle,
+            .font: ctx.codeFont, .codeBlockFill: ctx.codeBackground, .paragraphStyle: ctx.codeParagraphStyle,
         ]))
         // Suppress spell-check underlines on the whole fenced block — code is not prose.
         attrs.append((parts.codeRange, [.spellingState: 0]))

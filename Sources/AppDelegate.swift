@@ -9,6 +9,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotyDiag.reset()
         buildMainMenu()
 
+        if let error = NoteStore.shared.loadError {
+            // Every way out of this ends in a relaunch or a quit.
+            KeyRecovery.present(error)
+            return
+        }
+        reportUnreadableNotes()
         deckManager = DeckManager()
         restoreAfterLanguageRelaunch()
         UndoToast.shared.start()
@@ -22,7 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             archive:  { [weak self] in self?.openArchive() },
             capture:  { QuickCapture.shared.toggle() },
             stickies: { StickyBoard.shared.toggleAll() },
-            clip:     { Clipper.shared.clip() }
+            clip:     { Clipper.shared.clip() },
+            search:   { GlobalSearch.shared.toggle() }
         )
 
         // Sparkle only schedules its background checks once the controller
@@ -45,6 +52,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deckManager.focused?.expand(note.id, focusTitle: true)
     }
 
+    /// Say once that some notes would not open; saying it at every launch would only
+    /// teach the user to dismiss it.
+    private func reportUnreadableNotes() {
+        let ids = NoteStore.shared.unreadable.sorted()
+        guard !ids.isEmpty, ids != UserDefaults.standard.stringArray(forKey: "reportedUnreadable") else { return }
+        UserDefaults.standard.set(ids, forKey: "reportedUnreadable")
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = L10n.format("storage.unreadable_title", ids.count)
+        alert.informativeText = L10n.text("storage.unreadable_body")
+        alert.runModal()
+    }
+
+    /// From a search result, going to the word that matched.
+    func open(_ note: Note, at word: String?) {
+        if note.archived { LibraryWindow.shared.show(mode: .archive, selecting: note.id, at: word) }
+        else { deckManager.focused?.expand(note.id, at: word) }
+    }
+
     func post(_ id: String) { deckManager.focused?.post(id) }
 
     @objc func openRecentNote() { deckManager.focused?.openMostRecent() }
@@ -59,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///   noty://all          the All Notes window
     ///   noty://settings     the Settings window
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard NoteStore.shared.loadError == nil else { return }
         for url in urls where url.scheme == "noty" {
             let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "text" }?.value ?? ""
@@ -77,6 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Re-read preferences into every deck. Settings calls this on each change.
     func refreshDecks() { deckManager.refreshAll(); StickyBoard.shared.refresh() }
+    @objc func openSearch() { GlobalSearch.shared.show() }
+    @objc func openTrash() { LibraryWindow.shared.show(mode: .trash) }
     @objc func openArchive() { LibraryWindow.shared.show(mode: .archive) }
 
     @objc func toggleOverFullScreen() {
@@ -238,6 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let browseItem = appMenu.addItem(withTitle: L10n.text("menu.open_recent"), action: #selector(openRecentNote), keyEquivalent: "k")
         let allNotesItem = appMenu.addItem(withTitle: L10n.text("menu.all_notes"), action: #selector(openAllNotes), keyEquivalent: "a")
         let archiveItem = appMenu.addItem(withTitle: L10n.text("menu.archive"), action: #selector(openArchive), keyEquivalent: "l")
+        appMenu.addItem(withTitle: L10n.text("library.trash"), action: #selector(openTrash), keyEquivalent: "")
+        appMenu.addItem(withTitle: L10n.text("search.title"), action: #selector(openSearch), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L10n.text("menu.settings"), action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())

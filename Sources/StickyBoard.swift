@@ -87,8 +87,9 @@ final class StickyBoard: NSObject, ObservableObject {
     }
 
     /// The note is already out: bring it to the user rather than open it twice.
-    func reveal(_ id: String) {
+    func reveal(_ id: String, at word: String? = nil) {
         guard let sticky = sticky(id) else { return }
+        sticky.model.bridge.landOn = word
         if isHidden { showAll() }
         focus(sticky)
         sticky.model.pulse += 1

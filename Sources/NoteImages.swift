@@ -54,7 +54,7 @@ enum NotyImages {
                                                 attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent(id)
         if !FileManager.default.fileExists(atPath: url.path) {
-            try Crypto.sealData(png).write(to: url, options: [.atomic])
+            try Crypto.shared.seal(png).write(to: url, options: [.atomic])
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
         return prefix + id
@@ -62,7 +62,7 @@ enum NotyImages {
 
     static func data(for reference: String, in directory: URL = directory) throws -> Data {
         guard let id = id(in: reference) else { throw ImageError.unreadable }
-        return try Crypto.openData(Data(contentsOf: directory.appendingPathComponent(id)))
+        return try Crypto.shared.open(Data(contentsOf: directory.appendingPathComponent(id)))
     }
 
     static func image(for reference: String) -> NSImage? {

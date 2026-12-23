@@ -651,15 +651,16 @@ final class DeckController: NSObject {
     /// already-scrolled-to-top view is invisible to the user, and the panel
     /// being non-activating meant there was no obvious visual feedback that
     /// the new note had actually loaded.
-    func expand(_ id: String, focusTitle: Bool = false) {
+    func expand(_ id: String, focusTitle: Bool = false, at word: String? = nil) {
         noteActivity()
         model.titleFocusNoteID = focusTitle ? id : nil
         // Already floating somewhere on the screen — focus it there instead of
         // opening the same body in two editors.
         if StickyBoard.shared.isPosted(id) {
             NotyDiag.log("expand \(id.prefix(6)) routed to posted note")
-            StickyBoard.shared.reveal(id); return
+            StickyBoard.shared.reveal(id, at: word); return
         }
+        model.bridge.landOn = word
         if model.state.expandedID == id {
             if focusTitle { _ = model.bridge.focusTitle(for: id) }
             else { model.bridge.focusText() }
@@ -1010,6 +1011,8 @@ final class DeckController: NSObject {
         menu.addItem(withTitle: L10n.text("menu.new_note"), action: #selector(AppDelegate.newNote), keyEquivalent: "")
         menu.addItem(withTitle: L10n.text("menu.all_notes"), action: #selector(AppDelegate.openAllNotes), keyEquivalent: "")
         menu.addItem(withTitle: L10n.text("menu.archive"), action: #selector(AppDelegate.openArchive), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("library.trash"), action: #selector(AppDelegate.openTrash), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("search.title"), action: #selector(AppDelegate.openSearch), keyEquivalent: "")
         menu.addItem(.separator())
 
         let overFS = NSMenuItem(title: L10n.text("menu.show_over_fullscreen"),

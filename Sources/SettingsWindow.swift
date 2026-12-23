@@ -165,6 +165,7 @@ final class SettingsModel: ObservableObject {
     @Published var scCapture: Shortcut  { didSet { Settings.scCapture = scCapture; HotKeys.shared.reload() } }
     @Published var scStickies: Shortcut { didSet { Settings.scStickies = scStickies; HotKeys.shared.reload() } }
     @Published var scClip: Shortcut { didSet { Settings.scClip = scClip; HotKeys.shared.reload() } }
+    @Published var scSearch: Shortcut { didSet { Settings.scSearch = scSearch; HotKeys.shared.reload() } }
     // Handled by the open note itself, so these need no hotkey registration.
     @Published var scArchiveNote: Shortcut { didSet { Settings.scArchiveNote = scArchiveNote } }
     @Published var scClose: Shortcut   { didSet { Settings.scClose = scClose } }
@@ -207,6 +208,7 @@ final class SettingsModel: ObservableObject {
         scCapture = Settings.scCapture
         scStickies = Settings.scStickies
         scClip = Settings.scClip
+        scSearch = Settings.scSearch
         scTear = Settings.scTear
         scArchiveNote = Settings.scArchiveNote
         scClose = Settings.scClose
@@ -274,7 +276,7 @@ final class SettingsModel: ObservableObject {
     func duplicate(of s: Shortcut, ignoring label: String) -> Bool {
         guard s.isSet else { return false }
         let others = [("new", scNewNote), ("all", scAllNotes), ("archive", scArchive),
-                      ("capture", scCapture), ("stickies", scStickies), ("clip", scClip), ("tear", scTear),
+                      ("capture", scCapture), ("stickies", scStickies), ("clip", scClip), ("search", scSearch), ("tear", scTear),
                       ("archiveNote", scArchiveNote), ("close", scClose), ("find", scFind),
                       ("task", scTask), ("pin", scPin), ("colour", scColour),
                       ("delete", scDelete), ("bigger", scBigger), ("smaller", scSmaller)]
@@ -356,6 +358,7 @@ struct SettingsView: View {
                 shortcutRow(L10n.text("shortcut.archive_window"), model.scArchive, "archive") { model.scArchive = $0 }
                 shortcutRow(L10n.text("shortcut.quick_capture"), model.scCapture, "capture") { model.scCapture = $0 }
                 shortcutRow(L10n.text("shortcut.stickies"), model.scStickies, "stickies") { model.scStickies = $0 }
+                shortcutRow(L10n.text("search.title"), model.scSearch, "search") { model.scSearch = $0 }
                 shortcutRow(L10n.text("shortcut.clip"), model.scClip, "clip") { model.scClip = $0 }
                 Spacer(minLength: 0)
             }

@@ -69,11 +69,11 @@ final class NoteCaretFollowController {
                   window.firstResponder === editor, editor.isEditable,
                   (editor.delegate as? NativeTextViewCoordinator)?.documentId == request.documentID,
                   editor.selectedRange().length == 0 || editor.hasMarkedText() else { return }
-            self.revealCaret(in: editor)
+            Self.revealCaret(in: editor)
         }
     }
 
-    private func caretRect(in editor: NativeTextView, document: NSView) -> NSRect? {
+    private static func caretRect(in editor: NativeTextView, document: NSView) -> NSRect? {
         guard let layout = editor.textLayoutManager, let content = layout.textContentManager else { return nil }
         let offset = min(NSMaxRange(editor.selectedRange()), editor.textStorage?.length ?? 0)
         guard let location = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
@@ -92,7 +92,9 @@ final class NoteCaretFollowController {
         return measured
     }
 
-    private func revealCaret(in editor: NativeTextView) {
+    /// `scrollRangeToVisible` misses in a document whose layout is still estimated;
+    /// this settles the layout down to the caret first.
+    static func revealCaret(in editor: NativeTextView) {
         guard editor.configuration.heightBehavior == .scrolls,
               let scroll = editor.enclosingScrollView, let document = scroll.documentView else { return }
         scroll.layoutSubtreeIfNeeded()

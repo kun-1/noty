@@ -98,7 +98,7 @@ enum Transfer {
         NSApp.activate()
         switch format {
         case .markdown:  exportPerFile(notes, ext: "md",  render: markdownBody)
-        case .plainText: exportPerFile(notes, ext: "txt", render: { "\($0.displayTitle)\n\n\($0.body)" })
+        case .plainText: exportPerFile(notes, ext: "txt", render: { "\($0.displayTitle)\n\n\(OrderedLists.renumbered($0.body))" })
         case .singleFile: exportSingle(notes)
         case .stickies:  exportArchive(notes)
         }
@@ -165,7 +165,7 @@ enum Transfer {
             ## \(n.displayTitle)
             <!-- \(metadata) -->
 
-            \(Tasks.toMarkdown(n.body))
+            \(Tasks.toMarkdown(OrderedLists.renumbered(n.body)))
             """
         }.joined(separator: "\n\n---\n\n")
 
@@ -194,7 +194,7 @@ enum Transfer {
     }
 
     static func markdownBody(_ n: Note) -> String {
-        "# \(n.displayTitle)\n\n\(Tasks.toMarkdown(n.body))"
+        "# \(n.displayTitle)\n\n\(Tasks.toMarkdown(OrderedLists.renumbered(n.body)))"
     }
 
     // MARK: Import

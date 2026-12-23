@@ -11,7 +11,7 @@ enum NotePreviewTests {
             .task(line: 6, indent: 1, done: true, text: "nested"),
             .item(indent: 0, marker: "•", text: "item"),
             .item(indent: 0, marker: "2.", text: "two"),
-            .quote("q"), .code("| not | table |"), .rule,
+            .quote("q"), .code("| not | table |", language: ""), .rule,
             .text("tail"), .image("noty-image:abc"),
         ], "preview must recognise every block: \(blocks)")
 

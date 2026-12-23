@@ -43,6 +43,10 @@ struct EditorStyleEngineTests {
         NotePreviewTests.run { check($0, $1) }
         StickyLayoutTests.run { check($0, $1) }
         ClipperTests.run { check($0, $1) }
+        StorageTests.run { check($0, $1) }
+        SearchTests.run { check($0, $1) }
+        CodeAndListTests.run { check($0, $1) }
+        testCodeBlockInEditor()
 
         guard failures == 0 else {
             fputs("EditorStyleEngineTests: \(failures) failure(s)\n", stderr)
@@ -304,6 +308,58 @@ struct EditorStyleEngineTests {
         bridge.titleFocusNoteID = "another-note"
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         check(window.firstResponder === returning, "stale title handoff must not focus a different note")
+    }
+
+    private static func testCodeBlockInEditor() {
+        let source = "1. a\n1. b\n\n`x` starts this line\n\n```swift\nlet a = \"s\" // c\n```\n\nend"
+        let note = TestNoteText(source)
+        let bridge = EditorBridge()
+        let hosting = NSHostingView(rootView: NoteTextView(
+            text: Binding(get: { note.value }, set: { note.value = $0 }), ink: .black, bridge: bridge,
+            noteID: "code-test", autofocus: false, markdownEnabled: true))
+        hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 320)
+        let window = CompletionTestWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        defer { window.close() }
+        guard let editor = findNativeTextView(in: hosting), let storage = editor.textStorage else {
+            check(false, "code test must mount the editor"); return
+        }
+        let ns = editor.string as NSString
+        func color(_ s: String) -> NSColor? { storage.attribute(.foregroundColor, at: ns.range(of: s).location, effectiveRange: nil) as? NSColor }
+        func fill(_ s: String) -> Bool { storage.attribute(.codeBlockFill, at: ns.range(of: s).location, effectiveRange: nil) != nil }
+        check(color("let") != color("a = "), "keywords in a code block must be coloured")
+        check(fill("let a") && !fill("`x`") && !fill("end"), "only the fenced block gets the block fill")
+
+        // Typed text is coloured as it goes.
+        editor.setSelectedRange(NSRange(location: NSMaxRange(ns.range(of: "// c")), length: 0))
+        editor.insertText("\nreturn", replacementRange: editor.selectedRange())
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        let at = (editor.string as NSString).range(of: "return").location
+        check(storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == color("let"),
+              "a keyword typed into a block must be coloured too")
+
+        // From a search: the caret goes to the match, and only the first time.
+        bridge.landOn = "STARTS"
+        bridge.focusText()
+        let hit = (editor.string as NSString).range(of: "starts")
+        check(editor.selectedRange() == NSRange(location: NSMaxRange(hit), length: 0), "search must land after its match")
+        bridge.focusText()
+        check(editor.selectedRange().location == (editor.string as NSString).length, "and next time at the end again")
+
+        let board = NSPasteboard.general
+        let before = board.pasteboardItems?.map { item in item.types.compactMap { t in item.data(forType: t).map { (t, $0) } } } ?? []
+        editor.setSelectedRange((editor.string as NSString).range(of: "1. b"))
+        editor.copy(nil)
+        let copied = board.string(forType: .string)
+        board.clearContents()
+        board.writeObjects(before.map { entries in
+            let item = NSPasteboardItem(); entries.forEach { item.setData($0.1, forType: $0.0) }; return item
+        })
+        check(copied == "2. b", "copying must take the number on screen, got \(copied ?? "nil")")
+        check(note.value.contains("1. a\n1. b"), "and leave the text alone")
     }
 
     private static func testMultipleEditorBindings() {
@@ -1242,9 +1298,9 @@ struct EditorStyleEngineTests {
             var migrated = original
             migrated.separateLegacyTitle()
             check(store.upsertAtomically([migrated]), "title migration must commit as a transaction")
-            check(store.load() == [migrated], "live database must preserve metadata alongside the migrated title and body")
+            check((try? store.load()) == [migrated], "live database must preserve metadata alongside the migrated title and body")
             let backup = Store(dbURL: backupURL)
-            check(backup.load() == [original], "database backup must retain the original encrypted body and title")
+            check((try? backup.load()) == [original], "database backup must retain the original encrypted body and title")
         } catch { check(false, "title migration backup test failed: \(error)") }
     }
 

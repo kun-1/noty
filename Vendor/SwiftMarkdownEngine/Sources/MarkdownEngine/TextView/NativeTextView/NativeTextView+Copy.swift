@@ -20,7 +20,17 @@ extension NativeTextView {
             super.copy(sender)
             return
         }
-        let raw = (string as NSString).substring(with: sel)
+        // Copy the numbers on screen, not the ones the source still has.
+        let copied = NSMutableString(string: (string as NSString).substring(with: sel))
+        if !configuration.rawSourceMode {
+            for (range, number) in MarkdownASTStyler.orderedNumberCorrections(
+                in: string, registry: configuration.extensionRegistry).reversed()
+            where range.location >= sel.location && NSMaxRange(range) <= NSMaxRange(sel) {
+                copied.replaceCharacters(in: NSRange(location: range.location - sel.location, length: range.length),
+                                         with: "\(number)")
+            }
+        }
+        let raw = copied as String
         MarkdownPasteboardWriter.write(markdown: raw, to: .general, extensions: configuration.extensions,
                                        directives: configuration.directives,
                                        directiveSettings: configuration.directiveSettings)
