@@ -35,6 +35,11 @@ struct EditorStyleEngineTests {
         testQuietPaletteCompatibility()
         testSingleNoteMarkdownSave()
         testTypedSlashCompletion()
+        testDeleteUndoGrouping()
+        testTitleReturnHandoff()
+        testMultipleEditorBindings()
+        testTypingFollowsCaret()
+        NoteImageTests.run { check($0, $1) }
 
         guard failures == 0 else {
             fputs("EditorStyleEngineTests: \(failures) failure(s)\n", stderr)
@@ -56,6 +61,273 @@ struct EditorStyleEngineTests {
         override var isKeyWindow: Bool { true }
     }
 
+    private static func testDeleteUndoGrouping() {
+        let note = TestNoteText("")
+        let bridge = EditorBridge()
+        let root = NoteTextView(text: Binding(get: { note.value }, set: { note.value = $0 }),
+                                ink: .textColor, bridge: bridge,
+                                noteID: "delete-undo-test", autofocus: false, markdownEnabled: true)
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        let window = CompletionTestWindow(contentRect: hosting.frame, styleMask: [.titled],
+                                          backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        defer { window.close() }
+        guard let editor = findNativeTextView(in: hosting) else {
+            check(false, "undo test must mount the native editor"); return
+        }
+        window.makeFirstResponder(editor)
+        func key(_ characters: String, code: UInt16) {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil,
+                                              characters: characters, charactersIgnoringModifiers: characters,
+                                              isARepeat: false, keyCode: code) else { return }
+            window.sendEvent(event)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        key("a", code: 0)
+        key("b", code: 11)
+        key("\u{7f}", code: 51)
+        check(editor.string == "a", "backspace must remove the final typed character, got \(editor.string.debugDescription)")
+        editor.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(editor.string == "ab", "undo after deletion must restore the deleted character before undoing typing, got \(editor.string.debugDescription)")
+        editor.undoManager?.redo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(editor.string == "a", "redo must delete the restored character again")
+        key("b", code: 11)
+        check(editor.string == "ab", "typing after a deletion must insert normally")
+        editor.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(editor.string == "a", "undo must separate new typing from the preceding deletion")
+        editor.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(editor.string == "ab", "the next undo must restore the earlier deletion")
+        key("\u{7f}", code: 51)
+        key("\u{7f}", code: 51)
+        check(editor.string.isEmpty, "consecutive backspaces must delete consecutive characters")
+        editor.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(editor.string == "ab", "consecutive backspaces must undo as one native editing group")
+    }
+
+    private static func testTypingFollowsCaret() {
+        for markdown in [true, false] {
+            let prefix = markdown ? "# 输入测试\n\n| 项目 | 内容 |\n| --- | --- |\n| 已有表格 | 光标应在后续文字中继续跟随 |\n\n" : ""
+            let body = TestNoteText(prefix + (1...55).map { "第 \($0) 行：用于验证输入时的光标跟随。" }.joined(separator: "\n"))
+            let bridge = EditorBridge()
+            let root = NoteTextView(text: Binding(get: { body.value }, set: { body.value = $0 }),
+                                    ink: .textColor, bridge: bridge, noteID: "caret-follow-\(markdown)",
+                                    autofocus: false, markdownEnabled: markdown)
+            let host = NSHostingView(rootView: root)
+            host.frame = NSRect(x: 0, y: 0, width: 360, height: 200)
+            let window = CompletionTestWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            defer { window.close() }
+            guard let tv = bridge.textView as? NativeTextView,
+                  let scroll = tv.enclosingScrollView, let doc = scroll.documentView else {
+                check(false, "caret regression must mount the native Noty editor"); continue
+            }
+            window.makeFirstResponder(tv)
+            let originalLayout = tv.textLayoutManager
+            tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+
+            func checkCaret(_ message: String) {
+                // firstRect returns zero for an offscreen CLI test window.
+                // Read the actual last line fragment instead, independently
+                // of the controller's insertion-segment measurement.
+                guard let layout = tv.textLayoutManager else { check(false, "caret layout must exist"); return }
+                layout.ensureLayout(for: layout.documentRange)
+                var caret: NSRect = .zero
+                layout.enumerateTextLayoutFragments(from: layout.documentRange.endLocation,
+                                                     options: [.reverse, .ensuresLayout, .ensuresExtraLineFragment]) { fragment in
+                    if let line = fragment.textLineFragments.last {
+                        let local = line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX + tv.textContainerOrigin.x,
+                                                                   dy: fragment.layoutFragmentFrame.minY + tv.textContainerOrigin.y)
+                        caret = doc.convert(local, from: tv)
+                    }
+                    return false
+                }
+                let visible = scroll.contentView.bounds
+                check(caret.height > 0 && caret.minY >= visible.minY - 1 && caret.maxY <= visible.maxY - 12,
+                      "\(message), markdown=\(markdown), caret=\(caret), visible=\(visible)")
+            }
+
+            tv.insertText("\n新的输入行", replacementRange: tv.selectedRange())
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            check(scroll.contentView.bounds.minY > 0, "typing below the viewport must scroll to the insertion point")
+            checkCaret("newline input must keep the caret visible with space below")
+            for _ in 0..<5 {
+                tv.insertText(String(repeating: "连续输入自动换行", count: 5), replacementRange: tv.selectedRange())
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                checkCaret("soft-wrapped text must keep following the current line")
+            }
+
+            tv.insertNewline(nil)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            checkCaret("the empty last line must scroll into view after Return")
+            tv.setMarkedText("正在输入中文", selectedRange: NSRange(location: 6, length: 0), replacementRange: tv.selectedRange())
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            checkCaret("Chinese marked-text input must keep its insertion line visible")
+            tv.unmarkText()
+
+            // Reading older text must not repeatedly pull the view back down.
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            check(abs(scroll.contentView.bounds.minY) < 1, "manual scrolling without typing must retain the reading position")
+
+            // Exercise a user scroll arriving after an edit's reveal was queued,
+            // as well as focus/document changes before the next run-loop turn.
+            let queued = NoteCaretFollowController(editor: tv)
+            queued.requestFollow()
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            check(abs(scroll.contentView.bounds.minY) < 1, "manual scrolling must cancel an already queued caret reveal")
+            queued.requestFollow()
+            window.makeFirstResponder(nil)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            check(abs(scroll.contentView.bounds.minY) < 1, "queued caret follow must not scroll an inactive editor")
+            window.makeFirstResponder(tv)
+            queued.requestFollow()
+            if let coordinator = tv.delegate as? NativeTextViewCoordinator {
+                let previousID = coordinator.documentId
+                coordinator.documentId = "another-note"
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                check(abs(scroll.contentView.bounds.minY) < 1, "queued caret follow must not scroll a newly selected document")
+                coordinator.documentId = previousID
+            }
+            queued.requestFollow()
+            queued.detach()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            check(abs(scroll.contentView.bounds.minY) < 1, "dismantling an editor must cancel its pending caret reveal")
+
+            tv.insertText("继续写", replacementRange: tv.selectedRange())
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            checkCaret("resuming typing must reveal the caret again")
+            check(tv.textLayoutManager === originalLayout && originalLayout != nil,
+                  "caret follow must keep the Markdown editor in TextKit 2")
+        }
+    }
+
+    private static func testTitleReturnHandoff() {
+        let bridge = EditorBridge()
+        let title = TestNoteText("Initial title")
+        let body = TestNoteText("")
+        let id = "native-title-return"
+        var submissions = 0
+        let root = VStack {
+            NoteTitleField(text: Binding(get: { title.value }, set: { title.value = $0 }),
+                           bridge: bridge, noteID: id, fontSize: 13, ink: .textColor,
+                           onSubmit: { submissions += 1 })
+            NoteTextView(text: Binding(get: { body.value }, set: { body.value = $0 }),
+                         ink: .textColor, bridge: bridge, noteID: id, autofocus: false)
+        }
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let window = CompletionTestWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        defer { window.close() }
+        guard let field = bridge.titleTextField, let tv = bridge.textView else {
+            check(false, "title regression must mount the real title control and Markdown body"); return
+        }
+
+        func beginTitle(_ value: String) -> NSTextView? {
+            guard window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else {
+                check(false, "title regression must acquire AppKit's native field editor"); return nil
+            }
+            editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
+            editor.insertText(value, replacementRange: editor.selectedRange())
+            return editor
+        }
+
+        // Exercise the native control action path, not a direct call to our
+        // coordinator. This was missing from the previous title test.
+        guard let native = beginTitle("刚输入的标题") else { return }
+        native.insertNewline(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        check(submissions == 1 && title.value == "刚输入的标题",
+              "native field-editor Return must commit the current title exactly once")
+        check(window.firstResponder === tv, "native title Return must focus the actual Markdown body")
+        tv.insertText("正文内容", replacementRange: tv.selectedRange())
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(body.value == "正文内容" && title.value == "刚输入的标题",
+              "typing after title Return must edit the body and preserve the title; body=\(body.value.debugDescription), title=\(title.value.debugDescription)")
+
+        guard let commandEditor = beginTitle("Changed title") else { return }
+        commandEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        check(window.firstResponder === commandEditor,
+              "title Return must wait until AppKit finishes its current command before changing responders")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        check(submissions == 2 && title.value == "Changed title" && window.firstResponder === tv,
+              "command-delegate Return must also submit once and hand off to the body")
+
+        guard let composing = beginTitle("Chinese ") else { return }
+        composing.setMarkedText("标题", selectedRange: NSRange(location: 2, length: 0), replacementRange: composing.selectedRange())
+        guard let coordinator = field.delegate as? NoteTitleField.Coordinator else { return }
+        let handled = coordinator.control(field, textView: composing, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        check(!handled && submissions == 2 && window.firstResponder === composing,
+              "Return during Chinese composition must stay with the input method")
+        composing.unmarkText()
+
+        // Merely leaving the title is not a Return submission.
+        window.makeFirstResponder(tv)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(submissions == 2, "clicking away from the title must not fire its Return action")
+
+        // A queued handoff must not steal focus after the user returns to the
+        // title or navigation gives another note ownership of the bridge.
+        guard let returning = beginTitle("Keep title focus") else { return }
+        bridge.focusBodyAfterTitle(for: id)
+        bridge.cancelPendingBodyFocus()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(window.firstResponder === returning, "cancelled title handoff must not steal title focus")
+        bridge.focusBodyAfterTitle(for: id)
+        bridge.titleFocusNoteID = "another-note"
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(window.firstResponder === returning, "stale title handoff must not focus a different note")
+    }
+
+    private static func testMultipleEditorBindings() {
+        let first = TestNoteText("")
+        let second = TestNoteText("")
+        let firstBridge = EditorBridge()
+        let secondBridge = EditorBridge()
+        let root = VStack {
+            NoteTextView(text: Binding(get: { first.value }, set: { first.value = $0 }),
+                         ink: .textColor, bridge: firstBridge, noteID: "first-editor", autofocus: false)
+            NoteTextView(text: Binding(get: { second.value }, set: { second.value = $0 }),
+                         ink: .textColor, bridge: secondBridge, noteID: "second-editor", autofocus: false)
+        }
+        let host = NSHostingView(rootView: root)
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+        let window = CompletionTestWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        defer { window.close() }
+        let firstID = (firstBridge.textView?.delegate as? NativeTextViewCoordinator)?.documentId
+        let secondID = (secondBridge.textView?.delegate as? NativeTextViewCoordinator)?.documentId
+        check(firstID == "first-editor" && secondID == "second-editor" && firstBridge.textView !== secondBridge.textView,
+              "each editor bridge must bind to its own document when multiple editors share a window")
+    }
+
     private static func testTypedSlashCompletion() {
         let note = TestNoteText("")
         let bridge = EditorBridge()
@@ -68,6 +340,7 @@ struct EditorStyleEngineTests {
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
+        window.orderFront(nil)
         hosting.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         defer { window.close() }
@@ -78,6 +351,13 @@ struct EditorStyleEngineTests {
         window.makeFirstResponder(tv)
         check(window.isKeyWindow && window.firstResponder === tv,
               "slash tests must run in an active editor window")
+        tv.insertText("/", replacementRange: tv.selectedRange())
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        check(window.childWindows?.contains(where: { $0.isVisible }) == true,
+              "typing slash must show the actual editor's completion menu")
+        tv.selectAll(nil)
+        tv.insertText("", replacementRange: tv.selectedRange())
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         let picker = SlashMenuController()
         picker.bind(to: tv, documentId: "typed-slash-test")
         defer { picker.detach() }
@@ -109,6 +389,25 @@ struct EditorStyleEngineTests {
         let context = scan(source)
         check(context?.replacementRange == (source as NSString).range(of: "/link"),
               "replacement must cover the complete query using UTF-16 offsets")
+        for item in ["1. /link", "12) /link", "  - /link", "\t+ [x] /link", "* [ ] /link"] {
+            let listContext = scan(item)
+            check(listContext?.candidates.first?.id == "link" &&
+                  listContext?.replacementRange == (item as NSString).range(of: "/link"),
+                  "slash queries must work after list markers: \(item)")
+        }
+        for item in ["1. text /link", "- text /link", "1./link", "a /link"] {
+            check(scan(item) == nil, "ordinary list text must not open the slash menu: \(item)")
+        }
+        if let listContext = scan("1. /link"), let link = listContext.candidates.first {
+            coordinator.applyBlockCompletion(BlockCompletionRequest(context: listContext, command: link), to: tv)
+            check(tv.string == "1. []()" && tv.selectedRange() == NSRange(location: 4, length: 0),
+                  "link completion must preserve the list marker and position the caret")
+        }
+        if let listContext = scan("1. /code"), let code = listContext.candidates.first {
+            coordinator.applyBlockCompletion(BlockCompletionRequest(context: listContext, command: code), to: tv)
+            check(tv.string == "1. ```\n   ```\n   " && tv.selectedRange() == NSRange(location: 6, length: 0),
+                  "multiline completion must remain indented inside the list")
+        }
         check(scan("/li")?.candidates.count == 1 && scan("/")?.candidates.count == 5,
               "backspacing query letters must restore the full list")
         _ = scan("/code")

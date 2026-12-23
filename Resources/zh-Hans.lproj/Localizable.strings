@@ -250,3 +250,8 @@
 "width.standard" = "标准";
 "width.very_wide" = "特宽";
 "width.wide" = "宽";
+"image.alt" = "图片";
+"image.resize_help" = "拖动以调整图片大小";
+"image.resize_action" = "调整图片大小";
+"image.failed" = "无法插入图片";
+"image.unreadable" = "无法读取这张图片。请尝试拖入 PNG、JPEG 文件，或重新复制图片后粘贴。";

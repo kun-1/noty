@@ -861,6 +861,14 @@ extension NativeTextViewCoordinator {
             || affectedCharRange.location + affectedCharRange.length > preNS.length
         let isUndoRedo = textView.undoManager?.isUndoing == true
             || textView.undoManager?.isRedoing == true
+        if !isProgrammaticEdit, !isUndoRedo, !textView.hasMarkedText(),
+           let editor = textView as? NativeTextView, let replacementString {
+            let isDeletion = affectedCharRange.length > 0 && replacementString.isEmpty
+            if let previous = editor.lastUserEditWasDeletion, previous != isDeletion {
+                editor.breakUndoCoalescing()
+            }
+            editor.lastUserEditWasDeletion = isDeletion
+        }
         let interactive = !isProgrammaticEdit && !isWritingToolsActive
             && !configuration.rawSourceMode && !outOfBounds && !isUndoRedo
         let preEditParsed = interactive

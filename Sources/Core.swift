@@ -32,9 +32,15 @@ enum Crypto {
     }()
 
     static func seal(_ text: String) -> Data {
-        guard let box = try? AES.GCM.seal(Data(text.utf8), using: key),
-              let combined = box.combined else { return Data() }
-        return combined
+        (try? sealData(Data(text.utf8))) ?? Data()
+    }
+
+    static func sealData(_ data: Data) throws -> Data {
+        try AES.GCM.seal(data, using: key).combined!
+    }
+
+    static func openData(_ data: Data) throws -> Data {
+        try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
     }
 
     static func open(_ data: Data) -> String {

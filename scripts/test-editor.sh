@@ -22,6 +22,7 @@ swiftc -parse-as-library -swift-version 5 \
     -sdk "$SDK" \
     "${APP_SOURCES[@]}" \
     "$ROOT/Tests/LocalizationTests.swift" \
+    "$ROOT/Tests/NoteImageTests.swift" \
     "$ROOT/Tests/EditorStyleEngineTests.swift" \
     -o "$OUT/EditorStyleEngineTests"
 

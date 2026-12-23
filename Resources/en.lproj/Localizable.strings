@@ -250,3 +250,8 @@
 "width.standard" = "Standard";
 "width.very_wide" = "Very wide";
 "width.wide" = "Wide";
+"image.alt" = "Image";
+"image.resize_help" = "Drag to resize image";
+"image.resize_action" = "Resize Image";
+"image.failed" = "Could not insert image";
+"image.unreadable" = "The image could not be read. Try dragging a PNG or JPEG file, or copying the image and pasting it again.";

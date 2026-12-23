@@ -28,7 +28,10 @@ final class EditorBridge: ObservableObject {
                 }
             }
         }
-        attempt(80)
+        // Return is still being processed by AppKit's shared field editor.
+        // Let it finish the title command/action before changing responders,
+        // otherwise its remaining editing work can reclaim title focus.
+        DispatchQueue.main.async { attempt(80) }
     }
 
     @discardableResult
@@ -420,6 +423,8 @@ struct NoteTextView: View {
         var configuration = MarkdownEditorConfiguration.default
         configuration.theme = theme
         configuration.services.latex = NotyLatexRenderer()
+        configuration.services.images = NotyImageProvider()
+        configuration.imageEmbed.minimumWidth = 1
         let rhythm = Settings.noteRhythm
         configuration.textInsets = TextInsets(horizontal: rhythm.horizontalInset, vertical: rhythm.verticalInset)
         configuration.paragraph.spacingFactor = rhythm.spacingFactor
@@ -436,6 +441,7 @@ struct NoteTextView: View {
                                      fontName: Self.bodyFont(fontSize).fontName,
                                      fontSize: Self.bodyFont(fontSize).pointSize,
                                      documentId: noteID ?? "noty-untitled",
+                                     onPasteImage: { NotyImages.paste($0) },
                                      onInlinePreviewKey: { slashMenu.handle($0) },
                                      blockCommands: markdownEnabled ? SlashCommands.all : [],
                                      onBlockCompletion: { slashMenu.receive($0) },
@@ -469,6 +475,8 @@ struct EditorBridgeProbe: NSViewRepresentable {
         var connectedNoteID: String?
         var generation = 0
         weak var slashMenu: SlashMenuController?
+        var imageResizer: NoteImageResizeController?
+        var caretFollower: NoteCaretFollowController?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -491,7 +499,7 @@ struct EditorBridgeProbe: NSViewRepresentable {
                          generation: Int, attempts: Int = 80) {
         DispatchQueue.main.async { [weak view, weak bridge] in
             guard let view, let bridge, coordinator.generation == generation else { return }
-            guard let scroll = Self.findEngineScroll(from: view),
+            guard let scroll = Self.findEngineScroll(from: view, documentID: noteID ?? "noty-untitled"),
                   let textView = scroll.nativeTextView else {
                 // The representable's update can precede attachment of the
                 // engine's scroll view. Retry until that same mount completes.
@@ -508,6 +516,14 @@ struct EditorBridgeProbe: NSViewRepresentable {
             coordinator.connectedNoteID = noteID
             bridge.textView = textView
             bridge.noteID = noteID
+            textView.registerImageDrops()
+            if isNewEditor {
+                coordinator.imageResizer?.detach()
+                coordinator.imageResizer = NoteImageResizeController(editor: textView)
+                coordinator.caretFollower?.detach()
+                coordinator.caretFollower = NoteCaretFollowController(editor: textView)
+            }
+            coordinator.imageResizer?.scheduleUpdate()
             slashMenu?.bind(to: textView, documentId: noteID ?? "noty-untitled")
             NoteTextView.applyTextDirection(textDirection, to: textView)
             if isNewEditor, autofocus {
@@ -519,6 +535,10 @@ struct EditorBridgeProbe: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.imageResizer?.detach()
+        coordinator.imageResizer = nil
+        coordinator.caretFollower?.detach()
+        coordinator.caretFollower = nil
         coordinator.slashMenu?.detach()
         coordinator.generation &+= 1
         if let textView = coordinator.connectedTextView,
@@ -529,16 +549,17 @@ struct EditorBridgeProbe: NSViewRepresentable {
         coordinator.connectedTextView = nil
     }
 
-    private static func findEngineScroll(from view: NSView) -> NSScrollView? {
+    private static func findEngineScroll(from view: NSView, documentID: String) -> NSScrollView? {
         var root = view
         while let parent = root.superview { root = parent }
-        return firstEngineScroll(in: root)
+        return firstEngineScroll(in: root, documentID: documentID)
     }
 
-    private static func firstEngineScroll(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView, scroll.nativeTextView != nil { return scroll }
+    private static func firstEngineScroll(in view: NSView, documentID: String) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, let editor = scroll.nativeTextView,
+           (editor.delegate as? NativeTextViewCoordinator)?.documentId == documentID { return scroll }
         for child in view.subviews {
-            if let found = firstEngineScroll(in: child) { return found }
+            if let found = firstEngineScroll(in: child, documentID: documentID) { return found }
         }
         return nil
     }

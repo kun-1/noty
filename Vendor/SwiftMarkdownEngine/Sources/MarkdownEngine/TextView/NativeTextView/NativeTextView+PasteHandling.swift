@@ -21,8 +21,8 @@ extension NativeTextView {
 
         let pasteboard = NSPasteboard.general
 
-        if let imageEmbed = onPasteImage?(pasteboard), !imageEmbed.isEmpty {
-            insertBlockEmbed(imageEmbed)
+        if let imageEmbed = onPasteImage?(pasteboard) {
+            if !imageEmbed.isEmpty { insertBlockEmbed(imageEmbed) }
             return
         }
 
@@ -106,17 +106,17 @@ extension NativeTextView {
         return t.count >= 3 && t.hasPrefix("|") && t.hasSuffix("|")
     }
 
-    private func insertBlockEmbed(_ embed: String) {
+    func insertBlockEmbed(_ embed: String) {
         let sel = selectedRange()
         let nsText = string as NSString
         var prefix = ""
-        var suffix = ""
+        var suffix = "\n"
         if sel.location > 0, nsText.character(at: sel.location - 1) != 0x0A {
             prefix = "\n"
         }
         let afterLocation = sel.location + sel.length
-        if afterLocation < nsText.length, nsText.character(at: afterLocation) != 0x0A {
-            suffix = "\n"
+        if afterLocation < nsText.length, nsText.character(at: afterLocation) == 0x0A {
+            suffix = ""
         }
         insertPasted(prefix + embed + suffix, replacementRange: sel)
     }

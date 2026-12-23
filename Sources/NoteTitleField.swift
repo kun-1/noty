@@ -29,6 +29,7 @@ struct NoteTitleField: NSViewRepresentable {
         var pendingFocus = false
         var appliedInitialFocus = false
         var generation = 0
+        private var submitting = false
 
         init(_ parent: NoteTitleField) { self.parent = parent }
 
@@ -43,16 +44,29 @@ struct NoteTitleField: NSViewRepresentable {
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             guard commandSelector == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else { return false }
+            guard let field = control as? NSTextField else { return false }
+            submit(field)
+            return true
+        }
+
+        /// Single-line field editors can finish Return by sending the control's
+        /// action instead of going through the command delegate. Both routes
+        /// must use the same commit and focus handoff.
+        @objc func submit(_ field: NSTextField) {
+            guard !submitting, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+            submitting = true
             // Finish the latest field value and cancel any queued initial-title
             // focus before handing input to a possibly still-mounting body.
-            if let field = control as? NSTextField { parent.text = field.stringValue }
+            parent.text = field.stringValue
             appliedInitialFocus = true
             pendingFocus = false
             generation &+= 1
             parent.didFocus()
             parent.onSubmit()
             parent.bridge.focusBodyAfterTitle(for: parent.noteID)
-            return true
+            // Fence duplicate action/command callbacks from this Return only;
+            // a subsequent Return must still work if the body is mounting.
+            DispatchQueue.main.async { [weak self] in self?.submitting = false }
         }
 
         func requestFocus(attempts: Int = 80) {
@@ -93,6 +107,9 @@ struct NoteTitleField: NSViewRepresentable {
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.submit(_:))
+        field.cell?.sendsActionOnEndEditing = false
         field.setAccessibilityLabel(L10n.text("note.title_prompt"))
         context.coordinator.field = field
         return field
@@ -116,6 +133,8 @@ struct NoteTitleField: NSViewRepresentable {
     static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) {
         coordinator.generation &+= 1
         field.delegate = nil
+        field.target = nil
+        field.action = nil
         if coordinator.parent.bridge.titleTextField === field {
             coordinator.parent.bridge.titleTextField = nil
             coordinator.parent.bridge.titleFocusNoteID = nil

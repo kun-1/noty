@@ -729,7 +729,9 @@ final class DeckController: NSObject {
     private func installOutsideMonitor() {
         guard outsideMonitor == nil else { return }
         outsideMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            // Decide on release so pressing a screenshot thumbnail or Finder
+            // image can begin a drag without dismissing its destination note.
+            matching: [.leftMouseUp, .rightMouseUp]) { [weak self] _ in
             guard let self, let targetID = self.model.state.expandedID,
                   !self.isSavingMarkdown,
                   !self.openNoteIsPinned else { return }

@@ -46,6 +46,10 @@ public struct BlockCompletionRequest: Sendable {
 }
 
 extension NativeTextViewCoordinator {
+    private static let completionPrefix = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?(?=/)"#
+    )
+
     func dismissBlockCompletion() {
         let wasActive = blockCompletionContext != nil
         guard wasActive else { return }
@@ -89,9 +93,12 @@ extension NativeTextViewCoordinator {
             dismissBlockCompletion(); return
         }
         let line = text.substring(with: NSRange(location: start, length: caret - start))
-        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-        guard trimmed.first == "/" else { dismissBlockCompletion(); return }
-        let query = String(trimmed.dropFirst())
+        let lineText = line as NSString
+        guard let prefix = Self.completionPrefix.firstMatch(in: line, range: NSRange(location: 0, length: lineText.length)) else {
+            dismissBlockCompletion(); return
+        }
+        let expected = lineText.substring(from: NSMaxRange(prefix.range))
+        let query = String(expected.dropFirst())
         // Slash paths, whitespace and ordinary sentences stay literal text.
         // Stable IDs make English shortcuts work in every UI language.
         guard query.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
@@ -114,7 +121,6 @@ extension NativeTextViewCoordinator {
             candidates = blockCommands.filter { $0.aliases.contains(where: matches) }
         }
         guard !candidates.isEmpty else { dismissBlockCompletion(); return }
-        let expected = String(trimmed)
         let context = BlockCompletionContext(
             documentId: documentId,
             replacementRange: NSRange(location: caret - (expected as NSString).length,
@@ -155,14 +161,20 @@ extension NativeTextViewCoordinator {
         tv.breakUndoCoalescing()
         isProgrammaticEdit = true
         defer { isProgrammaticEdit = false }
-        guard tv.shouldChangeText(in: range, replacementString: command.insertion) else { return }
-        tv.textStorage?.replaceCharacters(in: range, with: command.insertion)
+        let lineRange = text.lineRange(for: NSRange(location: range.location, length: 0))
+        let prefix = text.substring(with: NSRange(location: lineRange.location, length: range.location - lineRange.location))
+        let continuation = String(prefix.map { $0 == "\t" ? "\t" : " " })
+        let insertion = command.insertion.replacingOccurrences(of: "\n", with: "\n" + continuation)
+        guard tv.shouldChangeText(in: range, replacementString: insertion) else { return }
+        tv.textStorage?.replaceCharacters(in: range, with: insertion)
         tv.didChangeText()
         tv.undoManager?.setActionName(command.title)
         tv.breakUndoCoalescing()
         let offset = min(max(command.caretOffset ?? (command.insertion as NSString).length, 0),
                          (command.insertion as NSString).length)
-        let location = min(range.location + offset, (tv.string as NSString).length)
+        let preceding = (command.insertion as NSString).substring(to: offset)
+        let indentationLength = preceding.filter { $0 == "\n" }.count * (continuation as NSString).length
+        let location = min(range.location + offset + indentationLength, (tv.string as NSString).length)
         tv.setSelectedRange(NSRange(location: location, length: 0))
         tv.scrollRangeToVisible(tv.selectedRange())
     }

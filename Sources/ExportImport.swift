@@ -80,12 +80,19 @@ enum Transfer {
     }
 
     static func writeMarkdown(_ note: Note, to url: URL) throws {
-        try markdownBody(note).write(to: url, atomically: true, encoding: .utf8)
+        try NotyImages.portable(markdownBody(note)).write(to: url, atomically: true, encoding: .utf8)
     }
 
-    static func export(_ format: Format, notes: [Note]) {
-        guard !notes.isEmpty else {
+    static func export(_ format: Format, notes sourceNotes: [Note]) {
+        guard !sourceNotes.isEmpty else {
             alert(L10n.text("export.empty_title"), L10n.text("export.empty_body"))
+            return
+        }
+        let notes: [Note]
+        do {
+            notes = try portableNotes(sourceNotes)
+        } catch {
+            alert(L10n.text("export.failed_title"), error.localizedDescription)
             return
         }
         NSApp.activate()
@@ -94,6 +101,14 @@ enum Transfer {
         case .plainText: exportPerFile(notes, ext: "txt", render: { "\($0.displayTitle)\n\n\($0.body)" })
         case .singleFile: exportSingle(notes)
         case .stickies:  exportArchive(notes)
+        }
+    }
+
+    static func portableNotes(_ notes: [Note]) throws -> [Note] {
+        try notes.map { note in
+            var copy = note
+            copy.body = try NotyImages.portable(copy.body)
+            return copy
         }
     }
 
@@ -206,7 +221,13 @@ enum Transfer {
                 let dec = JSONDecoder()
                 dec.dateDecodingStrategy = .iso8601
                 if let archive = try? dec.decode(StickyArchive.self, from: data) {
-                    incoming += archive.notes.map(\.note)
+                    do {
+                        incoming += try archive.notes.map { sticky in
+                            var note = sticky.note
+                            note.body = try NotyImages.importing(note.body)
+                            return note
+                        }
+                    } catch { failed.append(url.lastPathComponent) }
                 } else {
                     failed.append(url.lastPathComponent)
                 }
@@ -215,7 +236,8 @@ enum Transfer {
                     failed.append(url.lastPathComponent); continue
                 }
                 var n = Note()
-                n.body = Tasks.fromMarkdown(body)
+                do { n.body = Tasks.fromMarkdown(try NotyImages.importing(body)) }
+                catch { failed.append(url.lastPathComponent); continue }
                 n.title = Note.derivedTitle(from: body)
                 if n.title.isEmpty { n.title = url.deletingPathExtension().lastPathComponent }
                 incoming.append(n)
