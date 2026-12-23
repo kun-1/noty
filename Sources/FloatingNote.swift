@@ -48,7 +48,10 @@ final class FloatingNote: NSObject, NSWindowDelegate {
 
         noteID = id
         panel = p
-        self.grabOffset = grabOffset
+        // A floating note smaller than the docked one would otherwise be held by
+        // a point outside its own paper, trailing the cursor at a distance.
+        self.grabOffset = NSPoint(x: min(max(grabOffset.x, 0), size.width),
+                                  y: min(max(grabOffset.y, 0), size.height))
         dragTo(pointer)
         p.orderFrontRegardless()
         startIdleWatch()
@@ -134,9 +137,13 @@ final class FloatingNote: NSObject, NSWindowDelegate {
             panel.contentView = nil
         }
         guard animated, let screen = panel.screen ?? NSScreen.main else { finish(); return }
-        let onRight = !Settings.deckOnLeftEdge
         var target = panel.frame
-        target.origin.x = onRight ? screen.frame.maxX - 8 : screen.frame.minX - target.width + 8
+        let display = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        switch Settings.dock(for: display ?? CGMainDisplayID()).edge {
+        case .right: target.origin.x = screen.frame.maxX - 8
+        case .left:  target.origin.x = screen.frame.minX - target.width + 8
+        case .top:   target.origin.y = screen.frame.maxY - 8
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.32
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -190,6 +197,8 @@ final class FloatingNote: NSObject, NSWindowDelegate {
 /// into is a screenshot.
 private final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// Tucking into the top edge slides the note past the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 /// The note's paper, free of the deck. Same editor, same autosave; the header

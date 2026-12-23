@@ -43,7 +43,13 @@ final class DeckModel: ObservableObject {
     /// DeckGeom reads the scale straight from Settings; this mirror exists purely
     /// so a change to it invalidates the views that measure against it.
     @Published var scale: Double = Settings.deckScale
-    @Published var onLeftEdge: Bool = Settings.deckOnLeftEdge
+    @Published var dock: DeckDock
+    var edge: DeckEdge { dock.edge }
+    var keptOpen: Bool { alwaysShown || dock.keepOpen }
+    private let displayID: CGDirectDisplayID
+    /// Transparent strip above a top deck: the camera housing on a notched
+    /// display. The panel covers it so the pointer wakes the deck there too.
+    @Published var topInset: CGFloat = 0
     @Published var fontSize: Double = Settings.noteFontSize
     @Published var markdown: Bool = Settings.markdownStyling
     @Published var noteSize = Settings.noteSize
@@ -56,21 +62,40 @@ final class DeckModel: ObservableObject {
     /// floating panel tracks the pointer, but the view stays in the hierarchy —
     /// removing it would kill the very drag gesture steering the detach.
     @Published var detachingID: String?
-    /// The note's height at the moment it opened. Its top is anchored from this
-    /// and nothing else — recomputing the position from a height that changes
-    /// mid-resize makes the note jump the instant the drag ends.
-    @Published var openedHeight: CGFloat = Settings.noteSize.height
-    @Published var openedTop: CGFloat?
-    @Published var openedTopNoteID: String?
-    /// The note's top offset at the moment it opened. Anchored so title edits
-    /// and autosaves while typing never make the open note jump or flicker.
+    /// A preview card is up. Not published: only the controller's hit-testing
+    /// reads it.
+    var previewShowing = false
+    /// The note's extent along the edge at the moment it opened. Its position is
+    /// anchored from this and nothing else — recomputing it from a size that
+    /// changes mid-resize makes the note jump the instant the drag ends.
+    @Published var openedLength: CGFloat = 0
+    /// The note's offset along the edge at the moment it opened. Anchored so title
+    /// edits and autosaves while typing never make the open note jump or flicker.
+    @Published var openedStart: CGFloat?
+    @Published var openedStartNoteID: String?
+
+    func forgetOpenedPosition() {
+        openedLength = DeckGeom.noteLength(edge)
+        openedStart = nil
+        openedStartNoteID = nil
+    }
+
+    init(displayID: CGDirectDisplayID) {
+        self.displayID = displayID
+        dock = Settings.dock(for: displayID)
+        openedLength = DeckGeom.noteLength(dock.edge)
+    }
 
     func syncPreferences() {
         style = Settings.deckStyle
         alwaysShown = Settings.deckAlwaysShown
         pillHidden = Settings.deckPillHidden
         scale = Settings.deckScale
-        onLeftEdge = Settings.deckOnLeftEdge
+        let saved = Settings.dock(for: displayID)
+        if dock != saved {
+            dock = saved
+            forgetOpenedPosition()      // measured from the old position
+        }
         fontSize = Settings.noteFontSize
         markdown = Settings.markdownStyling
         noteSize = Settings.noteSize
@@ -85,13 +110,15 @@ final class DeckModel: ObservableObject {
 /// instances are replaced wholesale on display reconfiguration.
 final class DeckController: NSObject {
     let displayID: CGDirectDisplayID
-    let model = DeckModel()
+    let model: DeckModel
 
     private let panel = DeckPanel()
     private var hosting: DeckHostingView<DeckRootView>!
     private var container: DeckContentView!
     private var keyMonitor: Any?
     private var outsideMonitor: Any?
+    private var wheelMonitor: Any?
+    private var topRowMonitor: Any?
     private var idleTimer: Timer?
     private var lastActivity = Date()
     private var lastPointer = NSEvent.mouseLocation
@@ -106,7 +133,19 @@ final class DeckController: NSObject {
 
     /// Where the deck sits when nothing is happening: the pill, or the tabs
     /// themselves once the user has asked for them to stay put.
-    private var restingState: DeckState { Settings.deckAlwaysShown ? .fan : .rest }
+    private var restingState: DeckState { model.keptOpen ? .fan : .rest }
+
+    /// The tray's pin. Pinning is for this display alone; unpinning also has to
+    /// clear the general preference, or the button would do nothing.
+    func toggleKeepOpen() {
+        let keep = !model.keptOpen
+        var dock = Settings.dock(for: displayID)
+        dock.keepOpen = keep
+        Settings.setDock(dock, for: displayID)
+        if !keep { Settings.deckAlwaysShown = false }
+        (NSApp.delegate as? AppDelegate)?.refreshDecks()
+        SettingsWindow.shared.syncPreferences()
+    }
 
     var screen: NSScreen? {
         NSScreen.screens.first {
@@ -116,7 +155,9 @@ final class DeckController: NSObject {
 
     init(displayID: CGDirectDisplayID) {
         self.displayID = displayID
+        model = DeckModel(displayID: displayID)
         super.init()
+        panel.applyLevel(edge: model.edge)
 
         container = DeckContentView()
         container.controller = self
@@ -132,6 +173,14 @@ final class DeckController: NSObject {
         layout()
         panel.orderFrontRegardless()
 
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            self?.sidewaysScroll(event) ?? event
+        }
+
+        topRowMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+            self?.forwardTopRowClick()
+        }
+
         // Pill height tracks the note count.
         NoteStore.shared.$notes
             .receive(on: RunLoop.main)
@@ -145,8 +194,50 @@ final class DeckController: NSObject {
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }
+        if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
+        if let topRowMonitor { NSEvent.removeMonitor(topRowMonitor) }
         idleTimer?.invalidate()
         panel.orderOut(nil)
+    }
+
+    /// The full list runs sideways along the top, and a plain mouse wheel only
+    /// turns vertically — without this the tabs past the end are unreachable.
+    private func sidewaysScroll(_ event: NSEvent) -> NSEvent? {
+        guard event.window === panel, model.edge.isTop, model.showAll, model.state == .fan,
+              abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
+              let cg = event.cgEvent?.copy() else { return nil }
+        noteActivity()
+        let axes: [(CGEventField, CGEventField)] = [
+            (.scrollWheelEventDeltaAxis1, .scrollWheelEventDeltaAxis2),
+            (.scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2),
+            (.scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2)]
+        // Read everything first: writing the coarse delta rewrites the finer ones.
+        let deltas = axes.map { cg.getDoubleValueField($0.0) }
+        for (axis, delta) in zip(axes, deltas) {
+            cg.setDoubleValueField(axis.1, value: delta)
+            cg.setDoubleValueField(axis.0, value: 0)
+        }
+        return NSEvent(cgEvent: cg)
+    }
+
+    /// With an auto-hiding menu bar, macOS keeps the topmost row of pixels for
+    /// itself: no window gets a click there, at any level. It is also exactly
+    /// where a pointer thrown at the top of the screen comes to rest, so such a
+    /// click is replayed one point lower, where the tray can have it.
+    private func forwardTopRowClick() {
+        guard model.edge.isTop, model.topInset == 0, model.state == .fan, !model.isDragging,
+              pointerInHotZone else { return }
+        let p = NSEvent.mouseLocation
+        guard p.y > panel.frame.maxY - 1 else { return }
+        let point = NSPoint(x: p.x - panel.frame.minX, y: panel.frame.height - 2)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return }
+            panel.sendEvent(event)
+        }
     }
 
     // MARK: Layout
@@ -155,22 +246,23 @@ final class DeckController: NSObject {
 
     func layout(for state: DeckState) {
         guard let screen else { return }
-        let full = screen.frame
-        let vis = screen.visibleFrame
-        let onRight = !Settings.deckOnLeftEdge
+        let edge = model.edge
+        let inset = edge.isTop ? Self.topDock(on: screen).inset : 0
+        if model.topInset != inset { model.topInset = inset }
 
         let frame: NSRect
         switch state {
         case .rest:
-            let h = DeckGeom.pillHeight(noteCount: max(1, NoteStore.shared.active.count))
-            // The dormant panel is the detection strip: the pill is drawn at the
-            // edge and the rest of the width is transparent and click-through.
-            let w = max(DeckGeom.pillWidth + 2, CGFloat(Settings.edgeWidth))
-            let availableH = max(1, vis.height - h)
-            let y = vis.minY + availableH * Settings.deckYRatio
-            frame = NSRect(x: onRight ? full.maxX - w : full.minX,
-                           y: round(y), width: w, height: h)
+            frame = Self.restFrame(on: screen, dock: model.dock)
         case .fan, .expanded:
+            let full = screen.frame
+            let vis = screen.visibleFrame
+            if edge.isTop {
+                let h = DeckGeom.expandedHeight + inset
+                frame = NSRect(x: vis.minX, y: Self.topDock(on: screen).y - h,
+                               width: vis.width, height: h)
+                break
+            }
             // Same width for both. Resizing the panel as a note opens makes the
             // window resize and SwiftUI's relayout land in different frames, and
             // for one frame the deck draws against the panel's far edge — which
@@ -178,14 +270,47 @@ final class DeckController: NSObject {
             // Width follows the note's live size, so a resize drag does not have
             // to round-trip through UserDefaults to widen the panel.
             let w = DeckGeom.expandedWidth
-            frame = NSRect(x: onRight ? full.maxX - w : full.minX,
+            frame = NSRect(x: edge == .right ? full.maxX - w : full.minX,
                            y: vis.minY, width: w, height: vis.height)
         }
         panel.setFrame(frame, display: true, animate: false)
     }
 
+    /// Where a top deck's panel begins, and how much of it to leave blank.
+    ///
+    /// Under a permanent menu bar the deck hangs just below it. With an auto-hiding
+    /// one it uses the real top of the screen, so throwing the pointer upwards
+    /// always lands on it — less the camera strip, which nothing can be drawn in.
+    private static func topDock(on screen: NSScreen) -> (y: CGFloat, inset: CGFloat) {
+        Settings.menuBarAutoHides
+            ? (screen.frame.maxY, screen.safeAreaInsets.top)
+            : (screen.visibleFrame.maxY, 0)
+    }
+
+    /// The dormant panel, which is also the detection strip: the pill is drawn at
+    /// the edge and the rest of the depth is transparent and click-through.
+    private static func restFrame(on screen: NSScreen, dock: DeckDock) -> NSRect {
+        let edge = dock.edge
+        let full = screen.frame
+        let vis = screen.visibleFrame
+        let count = NoteStore.shared.active.count
+        let length = DeckGeom.pillHeight(noteCount: max(1, count))
+        let depth = max(DeckGeom.pillWidth + 2, CGFloat(Settings.edgeWidth))
+        let start = DeckGeom.pillStart(dock, panelLength: edge.isTop ? vis.width : vis.height,
+                                       noteCount: count)
+        switch edge {
+        case .top:
+            let top = topDock(on: screen)
+            return NSRect(x: round(vis.minX + start), y: top.y - top.inset - depth,
+                          width: length, height: depth + top.inset)
+        case .left, .right:
+            return NSRect(x: edge == .right ? full.maxX - depth : full.minX,
+                          y: round(vis.maxY - start - length), width: depth, height: length)
+        }
+    }
+
     func refreshLevel() {
-        panel.applyLevel()
+        panel.applyLevel(edge: model.edge)
         panel.orderFrontRegardless()
     }
 
@@ -205,7 +330,7 @@ final class DeckController: NSObject {
             if new == .fan {
                 model.state = new
                 model.revealTick &+= 1
-            } else if old == .rest, !hotZone.contains(NSEvent.mouseLocation) {
+            } else if old == .rest, !pointerInHotZone {
                 // A hotkey opened this note — the pointer is nowhere near the
                 // deck and nobody is watching the edge choreography. The staged
                 // passes below assume an on-screen, settled panel; fired into a
@@ -239,10 +364,20 @@ final class DeckController: NSObject {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                 self.model.state = new
             }
+            let leftDeck = !pointerInHotZone
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 DeckLog.line("shrink fires; state=\(self.model.state)")
+                self.shrinkWork = nil
                 self.layout()
+                // A pointer that came back while the deck was folding away never
+                // left the full-size panel, so no "entered" event is coming and
+                // the pill would sit dead under it. Only for a pointer that had
+                // really left, or a deck that tidied itself away would reopen.
+                if leftDeck, self.model.state == .rest, !self.model.isDragging,
+                   NSMouseInRect(NSEvent.mouseLocation, self.panel.frame, false) {
+                    self.pointerEntered()
+                }
             }
             shrinkWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
@@ -289,11 +424,15 @@ final class DeckController: NSObject {
         idleTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.isSavingMarkdown { self.lastActivity = Date(); return }
+            // A note is a frame or two from opening. Clicking a preview card takes
+            // the card away first, which leaves the pointer outside the deck —
+            // folding now would cancel the very note that was asked for.
+            if self.pendingStateWork != nil { return }
             let now = NSEvent.mouseLocation
             // The panel is wider than the deck, so the tracking area cannot tell us
             // the pointer has left the tabs; compare against the strip instead.
             if self.model.state == .fan, !self.model.isDragging,
-               !self.hotZone.contains(now) {
+               !self.pointerInHotZone {
                 self.collapse(); return
             }
             if self.model.isDragging { self.lastActivity = Date(); return }
@@ -318,6 +457,11 @@ final class DeckController: NSObject {
     }
 
     func pointerEntered() {
+        // Folding away, the panel is still full size for a moment. Only the pill
+        // may wake the deck then, not the clear space around it.
+        if model.state == .rest, shrinkWork != nil, let screen,
+           !NSMouseInRect(NSEvent.mouseLocation,
+                          Self.restFrame(on: screen, dock: model.dock), false) { return }
         noteActivity()
         exitWork?.cancel(); exitWork = nil
         shrinkWork?.cancel(); shrinkWork = nil
@@ -334,13 +478,16 @@ final class DeckController: NSObject {
     var canBeginPillDrag: Bool { model.state == restingState }
 
     /// Interactive drag triggered when clicking the pill with ⌥ Option held.
-    /// Moves the pill across screens and snaps to the nearest edge (left/right) at the cursor's height.
+    /// Moves the pill across screens and snaps to the nearest edge (left, right or top), following the cursor along it.
     func beginPillDrag(with initialEvent: NSEvent) {
         exitWork?.cancel(); exitWork = nil
         shrinkWork?.cancel(); shrinkWork = nil
 
         if model.state != .rest {
             setState(.rest)
+            // setState queues a shrink back to the *old* position; left alone it
+            // would yank the pill out from under the pointer mid-drag.
+            shrinkWork?.cancel(); shrinkWork = nil
         }
 
         model.isDragging = true
@@ -354,8 +501,7 @@ final class DeckController: NSObject {
         }
 
         var targetScreen: NSScreen = self.screen ?? NSScreen.main ?? NSScreen.screens.first!
-        var targetOnLeft = Settings.deckOnLeftEdge
-        var targetYRatio = Settings.deckYRatio
+        var dock = model.dock
 
         let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp, .flagsChanged]
 
@@ -374,30 +520,33 @@ final class DeckController: NSObject {
             }
 
             let p = NSEvent.mouseLocation
-            if let s = NSScreen.screens.first(where: { $0.frame.contains(p) }) {
-                targetScreen = s
-            }
+            if let s = NSScreen.containing(p) { targetScreen = s }
 
             let full = targetScreen.frame
             let vis = targetScreen.visibleFrame
-            targetOnLeft = p.x < full.midX
+            dock.edge = Self.nearestEdge(to: p, in: full, current: dock.edge)
 
-            let pillH = DeckGeom.pillHeight(noteCount: max(1, NoteStore.shared.active.count))
-            let availableH = max(1, vis.height - pillH)
-            let rawY = p.y - pillH / 2
-            let clampedY = min(max(vis.minY, rawY), vis.maxY - pillH)
-            targetYRatio = (clampedY - vis.minY) / availableH
-
-            let w = max(DeckGeom.pillWidth + 2, CGFloat(Settings.edgeWidth))
-            let liveFrame = NSRect(x: targetOnLeft ? full.minX : full.maxX - w,
-                                   y: round(clampedY),
-                                   width: w,
-                                   height: pillH)
-            panel.setFrame(liveFrame, display: true, animate: false)
+            let length = DeckGeom.pillHeight(noteCount: max(1, NoteStore.shared.active.count))
+            if dock.edge.isTop {
+                dock.x = min(max((p.x - length / 2 - vis.minX) / max(1, vis.width - length), 0), 1)
+                // Dead centre is the spot worth hitting, and hard to hit by hand.
+                if abs(dock.x - 0.5) * vis.width < 16 { dock.x = 0.5 }
+            } else {
+                dock.y = min(max((p.y - length / 2 - vis.minY) / max(1, vis.height - length), 0), 1)
+            }
+            // The pill turns on its side with the edge, so the view has to follow
+            // the drag as well as the panel.
+            if model.dock != dock { model.dock = dock; model.forgetOpenedPosition() }
+            let inset = dock.edge.isTop ? Self.topDock(on: targetScreen).inset : 0
+            if model.topInset != inset { model.topInset = inset }
+            panel.setFrame(Self.restFrame(on: targetScreen, dock: dock), display: true, animate: false)
         }
 
-        Settings.deckOnLeftEdge = targetOnLeft
-        Settings.deckYRatio = targetYRatio
+        // The display it was dropped on takes the new position; under "All
+        // Displays" this deck then goes back to its own.
+        if let id = (targetScreen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value {
+            Settings.setDock(dock, for: id)
+        }
         // Only follow the drag across displays when the deck is already pinned to
         // one. Doing it under "All Displays" would take the deck off every other
         // screen as a side effect of nudging the pill up a bit.
@@ -406,17 +555,61 @@ final class DeckController: NSObject {
             Settings.displayTarget = "id:\(id)"
         }
         (NSApp.delegate as? AppDelegate)?.refreshDecks()
+        SettingsWindow.shared.syncPreferences()
+    }
+
+    /// The closest of the three edges, favouring the one the pill is already on so
+    /// it does not flip back and forth in a corner.
+    static func nearestEdge(to p: NSPoint, in full: NSRect, current: DeckEdge) -> DeckEdge {
+        func distance(_ e: DeckEdge) -> CGFloat {
+            switch e {
+            case .left: return p.x - full.minX
+            case .right: return full.maxX - p.x
+            case .top: return full.maxY - p.y
+            }
+        }
+        let best = DeckEdge.allCases.min { distance($0) < distance($1) } ?? current
+        return distance(best) + 40 < distance(current) ? best : current
     }
 
     /// The panel is wide enough to hold an open note, but the deck itself only
     /// occupies the strip against the screen edge — that strip is what "leaving
-    /// the deck" means.
+    /// the deck" means. It widens to take in a preview card while one is up.
     private var hotZone: NSRect {
         let f = panel.frame
-        let w = DeckGeom.fanWidth + 20
-        return Settings.deckOnLeftEdge
-            ? NSRect(x: f.minX, y: f.minY, width: w, height: f.height)
-            : NSRect(x: f.maxX - w, y: f.minY, width: w, height: f.height)
+        var depth = DeckGeom.fanWidth + 20
+        if model.previewShowing {
+            let card = model.edge.isTop ? DeckGeom.previewHeight : DeckGeom.previewWidth
+            depth = max(depth, DeckGeom.depth(model.edge) + DeckGeom.previewGap + card + 10)
+        }
+        switch model.edge {
+        case .left:  return NSRect(x: f.minX, y: f.minY, width: depth, height: f.height)
+        case .right: return NSRect(x: f.maxX - depth, y: f.minY, width: depth, height: f.height)
+        case .top:
+            depth = max(depth, DeckGeom.depth(.top) + 24)
+            // Unlike a side, the top of the screen is busy: tab bars, toolbars,
+            // menus. Only the stretch the tabs cover counts, or the deck would
+            // hang open while the pointer works somewhere else entirely.
+            depth += model.topInset
+            let active = NoteStore.shared.active
+            let lay = DeckGeom.layout(panelLength: f.width, edge: .top, active: active,
+                                      showAll: model.showAll, style: model.style)
+            let start = DeckGeom.fanStart(lay, dock: model.dock, noteCount: active.count)
+            var length = min(lay.stackHeight, lay.cap)
+            if model.previewShowing { length = max(length, DeckGeom.previewWidth) }
+            return NSRect(x: f.minX + start - 24, y: f.maxY - depth, width: length + 48, height: depth)
+        }
+    }
+
+    /// `NSMouseInRect`, not `contains`: a pointer pushed against the top of the
+    /// screen reports y == maxY, which `contains` counts as outside. The deck
+    /// would fold away under a pointer resting exactly where it belongs.
+    private var pointerInHotZone: Bool { NSMouseInRect(NSEvent.mouseLocation, hotZone, false) }
+
+    /// Pointer position along the docked edge, in the panel's own coordinates.
+    var pointerAlongEdge: CGFloat {
+        let p = NSEvent.mouseLocation
+        return model.edge.isTop ? p.x - panel.frame.minX : panel.frame.maxY - p.y
     }
 
     func pointerExited() {
@@ -424,8 +617,9 @@ final class DeckController: NSObject {
         // Tracking areas fire spuriously across a resize, so confirm the pointer really left.
         exitWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.model.state == .fan, !self.model.isDragging else { return }
-            if !self.hotZone.contains(NSEvent.mouseLocation) {
+            guard let self, self.model.state == .fan, !self.model.isDragging,
+                  self.pendingStateWork == nil else { return }
+            if !self.pointerInHotZone {
                 DeckLog.line("pointerExited confirmed")
                 self.setState(self.restingState)
             }
@@ -454,9 +648,7 @@ final class DeckController: NSObject {
             else { model.bridge.focusText() }
             return
         }
-        model.openedHeight = Settings.noteSize.height
-        model.openedTop = nil
-        model.openedTopNoteID = nil
+        model.forgetOpenedPosition()
         manager?.deckDidActivate(self)
         setState(.expanded(id))
         let requestGeneration = focusGeneration
@@ -587,8 +779,7 @@ final class DeckController: NSObject {
     /// Only leaving the deck entirely puts it back to sleep.
     func collapse(reason: String = #function) {
         NotyDiag.log("collapse reason=\(reason) state=\(self.model.state) event=\(NSApp.currentEvent?.type.rawValue ?? 0)")
-        model.openedTop = nil
-        model.openedTopNoteID = nil
+        model.forgetOpenedPosition()
         if model.state.expandedID != nil {
             setState(.fan)
             returnFocusToPreviousApplication()
@@ -613,12 +804,16 @@ final class DeckController: NSObject {
         guard let id = model.state.expandedID else { return }
         let size = Settings.floatingNoteSize
         let frame = panel.frame
-        let onRight = !Settings.deckOnLeftEdge
-        let top = model.openedTopNoteID == id
-            ? (model.openedTop ?? (frame.height - size.height) / 2)
-            : (frame.height - size.height) / 2
-        let origin = NSPoint(x: onRight ? frame.maxX - size.width : frame.minX,
-                             y: frame.maxY - top - size.height)
+        let edge = model.edge
+        let along = edge.isTop ? frame.width - size.width : frame.height - size.height
+        let start = (model.openedStartNoteID == id ? model.openedStart : nil) ?? along / 2
+        let origin: NSPoint
+        switch edge {
+        case .right: origin = NSPoint(x: frame.maxX - size.width, y: frame.maxY - start - size.height)
+        case .left:  origin = NSPoint(x: frame.minX, y: frame.maxY - start - size.height)
+        case .top:   origin = NSPoint(x: frame.minX + start,
+                                      y: frame.maxY - model.topInset - DeckGeom.noteGap - size.height)
+        }
         model.detachingID = id
         FloatingNote.shared.present(id: id, under: pointer,
                                     grabOffset: NSPoint(x: pointer.x - origin.x,
@@ -655,13 +850,15 @@ final class DeckController: NSObject {
         switch model.state {
         case .rest where restingState == .fan:
             setState(.fan)
+        case .fan where restingState == .fan:
+            stopIdleWatch()     // nothing left to tidy away to
         case .fan where restingState == .rest:
             // The pointer may still be on the deck, and yanking the tabs out from
             // under it reads as a glitch. Restart the idle poll instead and let it
             // fold the deck away the moment the pointer leaves — without this the
             // fan stays stuck open, because the poll is not running while the deck
             // is at its resting state.
-            if hotZone.contains(NSEvent.mouseLocation) { startIdleWatch() }
+            if pointerInHotZone { startIdleWatch() }
             else { setState(.rest) }
         default:
             break
@@ -754,14 +951,19 @@ final class DeckController: NSObject {
         guard let id = model.state.expandedID else { return false }
         // During the opening transition, before SwiftUI publishes its anchor,
         // conservatively protect the panel until the note geometry is known.
-        guard model.openedTopNoteID == id, let top = model.openedTop else {
-            return panel.frame.contains(point)
+        guard model.openedStartNoteID == id, let start = model.openedStart else {
+            return NSMouseInRect(point, panel.frame, false)
         }
         let size = model.noteSize
         let frame = panel.frame
-        let x = model.onLeftEdge ? frame.minX : frame.maxX - size.width
-        return NSRect(x: x, y: frame.maxY - top - size.height,
-                      width: size.width, height: size.height).contains(point)
+        let origin: NSPoint
+        switch model.edge {
+        case .left:  origin = NSPoint(x: frame.minX, y: frame.maxY - start - size.height)
+        case .right: origin = NSPoint(x: frame.maxX - size.width, y: frame.maxY - start - size.height)
+        case .top:   origin = NSPoint(x: frame.minX + start,
+                                      y: frame.maxY - model.topInset - DeckGeom.noteGap - size.height)
+        }
+        return NSMouseInRect(point, NSRect(origin: origin, size: size), false)
     }
 
     private func removeOutsideMonitor() {
@@ -840,10 +1042,17 @@ final class DeckController: NSObject {
         keepOpen.state = Settings.deckAlwaysShown ? .on : .off
         menu.addItem(keepOpen)
 
-        let leftEdge = NSMenuItem(title: L10n.text("menu.dock_left"),
-                                  action: #selector(AppDelegate.toggleDeckEdge), keyEquivalent: "")
-        leftEdge.state = Settings.deckOnLeftEdge ? .on : .off
-        menu.addItem(leftEdge)
+        let edgeItem = NSMenuItem(title: L10n.text("menu.dock_edge"), action: nil, keyEquivalent: "")
+        let edgeMenu = NSMenu()
+        for edge in DeckEdge.allCases {
+            let it = NSMenuItem(title: edge.title, action: #selector(AppDelegate.setDeckEdge(_:)),
+                                keyEquivalent: "")
+            it.representedObject = [NSNumber(value: displayID), edge.rawValue] as [Any]
+            it.state = model.edge == edge ? .on : .off
+            edgeMenu.addItem(it)
+        }
+        edgeItem.submenu = edgeMenu
+        menu.addItem(edgeItem)
 
         if NSScreen.screens.count > 1 {
             let displayItem = NSMenuItem(title: L10n.text("menu.display"), action: nil, keyEquivalent: "")
@@ -912,6 +1121,14 @@ final class DeckController: NSObject {
             item.target = NSApp.delegate
         }
         NSMenu.popUpContextMenu(menu, with: event, for: container)
+    }
+}
+
+extension NSScreen {
+    /// The screen under a pointer location, including one held against its top
+    /// edge (see `pointerInHotZone`).
+    static func containing(_ p: NSPoint) -> NSScreen? {
+        screens.first { NSMouseInRect(p, $0.frame, false) }
     }
 }
 
@@ -987,8 +1204,7 @@ final class DeckManager {
 
     /// Deck on the screen holding the pointer, else the first available deck.
     var focused: DeckController? {
-        let p = NSEvent.mouseLocation
-        if let s = NSScreen.screens.first(where: { $0.frame.contains(p) }),
+        if let s = NSScreen.containing(NSEvent.mouseLocation),
            let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
            let deck = decks[id] {
             return deck

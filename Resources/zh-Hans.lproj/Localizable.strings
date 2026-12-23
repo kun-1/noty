@@ -47,6 +47,7 @@
 "display.named_main" = "%@（主显示器）";
 "edge.left" = "左侧";
 "edge.right" = "右侧";
+"edge.top" = "顶部";
 
 "export.archive_filename" = "Noty 归档-%@.stickies";
 "export.choose_folder" = "请选择用于保存 %ld 个 %@ 文件的文件夹。";
@@ -70,6 +71,8 @@
 
 "help.cycle_colour" = "切换颜色  ⌘.";
 "help.find" = "查找  ⌘F";
+"help.keep_deck_open" = "保持展开";
+"help.unpin_deck" = "取消常驻，恢复自动收起";
 "help.new_note" = "新建便笺  ⌥⌘N";
 "help.pick_colour" = "切换颜色 · 右键点按可选取";
 "help.pin" = "固定并保持打开  ⌘P";
@@ -113,7 +116,7 @@
 "menu.deck_size" = "便笺栏大小";
 "menu.deck_style" = "便笺栏样式";
 "menu.display" = "显示器";
-"menu.dock_left" = "将便笺栏停靠在左侧";
+"menu.dock_edge" = "停靠位置";
 "menu.edit" = "编辑";
 "menu.export" = "导出";
 "menu.hide" = "隐藏 Noty";
@@ -148,8 +151,9 @@
 "settings.deck.detection_area" = "感应区域";
 "settings.deck.detection_help" = "指针距边缘 %ld 点时唤醒便笺栏。";
 "settings.deck.display" = "显示器";
-"settings.deck.drag_help" = "按住 ⌥ Option 并拖移胶囊，可将它移到任意显示器、边缘或高度。";
+"settings.deck.drag_help" = "按住 ⌥ Option 并拖移胶囊，可将它移到任意显示器的左侧、右侧或顶部。";
 "settings.deck.edge" = "边缘";
+"settings.deck.edge_top_help" = "每个显示器分别记住自己的位置。停靠在顶部时，便笺栏只使用中间一段，避开左侧菜单和右侧状态图标。";
 "settings.deck.hover_open" = "悬停在标签上时打开便笺";
 "settings.deck.hover_open_help" = "指针停在标签上即可打开，无需点按。默认关闭。";
 "settings.deck.hover_preview" = "悬停时显示预览";

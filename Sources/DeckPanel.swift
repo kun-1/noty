@@ -16,11 +16,106 @@ enum DeckStyle: String, CaseIterable {
     }
 }
 
+/// The screen edge the deck hangs from.
+///
+/// Everything in the deck is measured *along* its edge (down a side, or across
+/// the top) and *inward* from it, so one set of metrics serves all three.
+enum DeckEdge: String, CaseIterable {
+    case left, top, right
+
+    var title: String {
+        switch self {
+        case .left:  return L10n.text("edge.left")
+        case .top:   return L10n.text("edge.top")
+        case .right: return L10n.text("edge.right")
+        }
+    }
+
+    var isTop: Bool { self == .top }
+
+    /// The corner offsets along the edge are measured from.
+    var origin: Alignment { self == .right ? .topTrailing : .topLeading }
+    /// The middle of the docked side.
+    var side: Alignment {
+        switch self {
+        case .left: return .leading
+        case .top: return .top
+        case .right: return .trailing
+        }
+    }
+    var anchor: UnitPoint {
+        switch self {
+        case .left: return .leading
+        case .top: return .top
+        case .right: return .trailing
+        }
+    }
+    /// Padding against the screen edge.
+    var docked: Edge.Set {
+        switch self {
+        case .left: return .leading
+        case .top: return .top
+        case .right: return .trailing
+        }
+    }
+    /// Padding that moves something along the edge, away from `origin`.
+    var along: Edge.Set { isTop ? .leading : .top }
+
+    /// `distance` points into the screen, away from the edge.
+    func inward(_ distance: CGFloat) -> CGSize {
+        switch self {
+        case .left: return CGSize(width: distance, height: 0)
+        case .top: return CGSize(width: 0, height: distance)
+        case .right: return CGSize(width: -distance, height: 0)
+        }
+    }
+    /// How far a drag has travelled away from the edge.
+    func inwardTravel(_ t: CGSize) -> CGFloat {
+        switch self {
+        case .left: return t.width
+        case .top: return t.height
+        case .right: return -t.width
+        }
+    }
+    /// How far a drag has travelled along the edge.
+    func alongTravel(_ t: CGSize) -> CGFloat { isTop ? t.width : t.height }
+
+    /// A frame size given as (along the edge, depth from the edge).
+    func size(along: CGFloat, depth: CGFloat) -> CGSize {
+        isTop ? CGSize(width: along, height: depth) : CGSize(width: depth, height: along)
+    }
+
+    /// Side labels are turned to read along the edge; along the top they already do.
+    var labelAngle: Angle {
+        switch self {
+        case .left: return .degrees(-90)
+        case .top: return .zero
+        case .right: return .degrees(90)
+        }
+    }
+}
+
+/// Where the deck sits on one display: the edge, and how far along it. Both
+/// positions are kept, so trying another edge and coming back loses neither.
+struct DeckDock: Equatable {
+    var edge: DeckEdge
+    var x: CGFloat      // along the top: 0 = left, 1 = right
+    var y: CGFloat      // along a side: 0 = bottom, 1 = top
+    /// Pinned open on this display, whatever the general preference says.
+    var keepOpen = false
+
+    /// Pill position from the start of the edge (top, or left).
+    var startRatio: CGFloat { edge.isTop ? x : 1 - y }
+}
+
 /// Resolved metrics for one fan.
 ///
 /// Tabs *shingle*: each is full height but sits `pitch` below the one before, so
 /// it laps over it like a roof tile. That keeps every tab tall enough to carry a
 /// label while the deck as a whole stays well short of the screen.
+///
+/// Heights here run along the docked edge: on the top edge a "height" is drawn
+/// as a width.
 struct DeckLayout {
     var itemHeight: CGFloat     // full height of one tab
     var pitch: CGFloat          // top-to-top spacing; < itemHeight means overlap
@@ -29,12 +124,20 @@ struct DeckLayout {
     var count: Int
     var hasMore: Bool
     var panelHeight: CGFloat
+    /// The most of the edge the fan may take before it scrolls.
+    var cap: CGFloat
+    /// Along the top the deck is one flat tray, not a stack of overlapping tabs.
+    var isTray = false
 
     /// Negative for shingled tabs — VStack spacing that produces the overlap.
     var spacing: CGFloat { pitch - itemHeight }
 
     var stackHeight: CGFloat {
         guard count > 0 else { return 0 }
+        if isTray {
+            return DeckGeom.trayPad * 2 + CGFloat(count) * pitch
+                + (hasMore ? moreGap + moreHeight : 0) + DeckGeom.trayControls
+        }
         return CGFloat(count - 1) * pitch + itemHeight
             + (hasMore ? moreGap + moreHeight : 0)
             + DeckGeom.plusGap + DeckGeom.plusSize      // new note
@@ -49,7 +152,6 @@ struct DeckLayout {
         return top + CGFloat(index) * pitch + strip / 2
     }
 
-    var cap: CGFloat { max(140, panelHeight - 76) }
     var overflows: Bool { stackHeight > cap }
 }
 
@@ -90,7 +192,76 @@ enum DeckGeom {
     /// Everything leans the same way — a deck of tabs at matching angles reads as
     /// deliberate, where per-note angles just look scattered.
     static let leanDegrees: Double = 3.0
-    static func lean(onRight: Bool) -> Double { onRight ? -leanDegrees : leanDegrees }
+    static func lean(_ edge: DeckEdge) -> Double {
+        switch edge {
+        case .right: return -leanDegrees
+        case .left: return leanDegrees
+        case .top: return 0
+        }
+    }
+
+    /// Hover preview card.
+    static let previewWidth: CGFloat = 210
+
+    // Top tray — the pill grown wide enough to read. The deck size setting counts
+    // for a third below 100%: type that works as a sliver on the side is too
+    // small to read lying flat.
+    private static func t(_ v: CGFloat) -> CGFloat {
+        (v * (scale < 1 ? 1 - (1 - scale) / 3 : scale)).rounded()
+    }
+    static var trayHeight: CGFloat { t(34) }
+    static var trayPad: CGFloat { t(5) }
+    /// The tray and the open note float just clear of the top edge: rounded
+    /// corners pressed against it would look cut off.
+    static var trayGap: CGFloat { t(4) }
+    static let noteGap: CGFloat = 8
+    /// Space between the open note and the edge it belongs to.
+    static func noteInset(_ edge: DeckEdge) -> CGFloat { edge.isTop ? noteGap : 0 }
+    static var trayFontSize: CGFloat { t(12) }
+    static var trayDot: CGFloat { t(16) }
+    /// Clear space either side of a chip, so neighbours never touch.
+    static var trayChipGap: CGFloat { t(2) }
+    static var trayItemHeight: CGFloat { t(24) }
+    static var trayButton: CGFloat { t(26) }
+    static var trayDivider: CGFloat { t(11) }
+    /// The divider, new note, settings and keep-open, always at the far end.
+    static var trayControls: CGFloat { trayDivider + trayButton * 3 }
+    /// Everything in a tray item that is not its label.
+    static var trayItemChrome: CGFloat { (trayItemInset + trayChipGap) * 2 }
+    static var trayItemInset: CGFloat { t(11) }
+    static var trayItemGap: CGFloat { t(4) }
+
+    /// How deep the deck itself reaches in from the edge.
+    static func depth(_ edge: DeckEdge) -> CGFloat { edge.isTop ? trayGap + trayHeight : tabWidth }
+
+    private static func trayLabelWidth(_ title: String) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: trayFontSize, weight: .medium)
+        return ceil((title as NSString).size(withAttributes: [.font: font]).width) + 2
+    }
+
+    private static func tray(panelLength: CGFloat, notes: [Note], hasMore: Bool,
+                             scrolls: Bool, style: DeckStyle) -> DeckLayout {
+        let cap = max(140, panelLength * topShare)
+        let n = max(1, notes.count)
+        var lay = DeckLayout(itemHeight: 0, pitch: 0, moreGap: 0, moreHeight: t(36), count: n,
+                             hasMore: hasMore, panelHeight: panelLength, cap: cap, isTray: true)
+        if style == .compact {
+            lay.pitch = t(24)
+        } else {
+            let titles = notes.isEmpty ? [L10n.text("note.new_tab")] : notes.map(\.displayTitle)
+            let longest = titles.map(trayLabelWidth).max() ?? 0
+            lay.pitch = min(t(136), max(t(58), longest + trayItemChrome))
+            // Five notes share the room there is; the full list scrolls instead.
+            if !scrolls, lay.stackHeight > cap {
+                lay.pitch = max(t(40), lay.pitch - (lay.stackHeight - cap) / CGFloat(n))
+            }
+        }
+        lay.itemHeight = lay.pitch
+        return lay
+    }
+    static let previewGap: CGFloat = 10
+    /// The tallest the card gets: a title and four lines.
+    static let previewHeight: CGFloat = 120
 
     /// Rendered width of a tab label, used to size the strip that shows it.
     /// Must use the same face the tab draws with or the strip will not fit.
@@ -139,7 +310,62 @@ enum DeckGeom {
     /// A little wider than the note so the lean has somewhere to go, and it grows
     /// with the note when the corner is dragged.
     static var expandedWidth: CGFloat { max(fanWidth, editorWidth) + 22 }
+    /// Same, for a deck hanging from the top. The note's shadow falls downwards,
+    /// so it gets more room than the sides need.
+    static var expandedHeight: CGFloat { max(fanWidth + previewHeight, editorHeight) + noteGap + 44 }
 
+    /// The open note's extent along the docked edge.
+    static func noteLength(_ edge: DeckEdge) -> CGFloat { edge.isTop ? editorWidth : editorHeight }
+
+    /// Share of the top edge the deck keeps to. A centred deck this wide clears the
+    /// app's menus on the left and the status icons on the right.
+    static let topShare: CGFloat = 0.45
+
+    static func pillStart(_ dock: DeckDock, panelLength: CGFloat, noteCount: Int) -> CGFloat {
+        dock.startRatio * max(0, panelLength - pillHeight(noteCount: max(1, noteCount)))
+    }
+
+    /// The fan is centred on the pill it came from, and kept on screen.
+    static func fanStart(_ lay: DeckLayout, dock: DeckDock, noteCount: Int) -> CGFloat {
+        let length = dock.edge.isTop ? min(lay.stackHeight, lay.cap) : lay.stackHeight
+        let ideal = pillCenter(lay, dock: dock, noteCount: noteCount) - length / 2
+        return min(max(12, ideal), max(12, lay.panelHeight - length - 12))
+    }
+
+    private static func pillCenter(_ lay: DeckLayout, dock: DeckDock, noteCount: Int) -> CGFloat {
+        let pillH = pillHeight(noteCount: max(1, noteCount))
+        return dock.startRatio * max(1, lay.panelHeight - pillH) + pillH / 2
+    }
+
+    /// The open note sits level with its own tab, on screen — and along the top,
+    /// within the stretch the deck keeps to.
+    static func noteStart(_ lay: DeckLayout, dock: DeckDock, noteCount: Int,
+                          index: Int, length: CGFloat) -> CGFloat {
+        let strip = index == lay.count - 1 ? lay.itemHeight : lay.pitch
+        let tab = fanStart(lay, dock: dock, noteCount: noteCount) + CGFloat(index) * lay.pitch + strip / 2
+        var start = tab - length / 2
+        if dock.edge.isTop {
+            let center = pillCenter(lay, dock: dock, noteCount: noteCount)
+            let slack = max(0, lay.cap - length) / 2
+            start = min(max(start, center - length / 2 - slack), center - length / 2 + slack)
+        }
+        return min(max(10, start), max(10, lay.panelHeight - length - 10))
+    }
+
+    /// Metrics for the notes a deck is currently showing. The view draws from
+    /// this and the controller hit-tests against it, so the two cannot disagree.
+    static func layout(panelLength: CGFloat, edge: DeckEdge, active: [Note], showAll: Bool,
+                       style: DeckStyle) -> DeckLayout {
+        let visible = showAll ? active : Array(active.prefix(Settings.fanLimit))
+        if edge.isTop {
+            return tray(panelLength: panelLength, notes: visible,
+                        hasMore: !showAll && active.count > Settings.fanLimit,
+                        scrolls: showAll, style: style)
+        }
+        return layout(panelHeight: panelLength, count: max(1, visible.count),
+                      hasMore: !showAll && active.count > Settings.fanLimit, style: style,
+                      longestLabel: visible.map { labelWidth($0.displayTitle) }.max() ?? 0)
+    }
 
     static func pillHeight(noteCount: Int) -> CGFloat {
         let shown = min(noteCount, maxDashes)
@@ -150,11 +376,12 @@ enum DeckGeom {
     static func layout(panelHeight: CGFloat, count: Int, hasMore: Bool,
                        style: DeckStyle, longestLabel: CGFloat = 0) -> DeckLayout {
         let n = max(1, count)
+        let cap = max(140, panelHeight - 76)
         switch style {
         case .compact:
             return DeckLayout(itemHeight: chipHeight, pitch: chipHeight + chipGap,
                               moreGap: chipGap, moreHeight: 22,
-                              count: n, hasMore: hasMore, panelHeight: panelHeight)
+                              count: n, hasMore: hasMore, panelHeight: panelHeight, cap: cap)
         case .tabs:
             // The uncovered strip of each tab is sized to the longest label on the
             // deck, so titles read in full until they hit the cap and ellipsise.
@@ -168,7 +395,7 @@ enum DeckGeom {
             }
             return DeckLayout(itemHeight: pitch + tabLap, pitch: pitch,
                               moreGap: tabGap, moreHeight: moreTabHeight,
-                              count: n, hasMore: hasMore, panelHeight: panelHeight)
+                              count: n, hasMore: hasMore, panelHeight: panelHeight, cap: cap)
         }
     }
 }
@@ -194,12 +421,18 @@ final class DeckPanel: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         animationBehavior = .none
-        applyLevel()
     }
 
+    /// AppKit nudges windows clear of the menu bar; the deck decides for itself.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
     /// `.statusBar` is required to draw over full-screen apps; `.floating` alone is not.
-    func applyLevel() {
-        level = Settings.showOverFullScreen ? .statusBar : .floating
+    func applyLevel(edge: DeckEdge) {
+        // An auto-hiding menu bar slides down over the very strip a top deck
+        // occupies, at the very moment the pointer arrives there. Below it, the
+        // tabs would vanish as soon as they were reached for.
+        let sharesMenuBarStrip = edge.isTop && Settings.menuBarAutoHides
+        level = Settings.showOverFullScreen || sharesMenuBarStrip ? .statusBar : .floating
         // .fullScreenAuxiliary is what lets the panel join a full-screen space
         // at all — granting it unconditionally showed the deck over full-screen
         // apps with the setting off, just at a lower level (issue #27).

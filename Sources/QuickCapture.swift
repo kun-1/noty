@@ -42,7 +42,7 @@ final class QuickCapture: NSObject, NSWindowDelegate {
 
         // On the screen the pointer is on, a little above centre — where the eye
         // already is, without covering what is being worked on.
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let screen = NSScreen.containing(NSEvent.mouseLocation) ?? NSScreen.main
         if let vis = screen?.visibleFrame {
             p.setFrameOrigin(NSPoint(x: vis.midX - 230,
                                      y: vis.minY + vis.height * 0.58))

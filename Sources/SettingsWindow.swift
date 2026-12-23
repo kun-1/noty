@@ -109,7 +109,19 @@ final class SettingsModel: ObservableObject {
     @Published var alwaysShown: Bool    { didSet { Settings.deckAlwaysShown = alwaysShown; apply() } }
     @Published var pillHidden: Bool     { didSet { Settings.deckPillHidden = pillHidden; apply() } }
     @Published var deckScale: Double    { didSet { Settings.deckScale = deckScale; apply() } }
-    @Published var onLeftEdge: Bool     { didSet { Settings.deckOnLeftEdge = onLeftEdge; apply() } }
+    /// Each display has its own edge, so this is a binding per display rather than
+    /// one stored value.
+    func deckEdge(on display: CGDirectDisplayID) -> Binding<DeckEdge> {
+        Binding(get: { Settings.dock(for: display).edge },
+                set: { edge in
+                    var dock = Settings.dock(for: display)
+                    guard dock.edge != edge else { return }
+                    dock.edge = edge
+                    self.objectWillChange.send()
+                    Settings.setDock(dock, for: display)
+                    self.apply()
+                })
+    }
     @Published var displayTarget: String { didSet { Settings.displayTarget = displayTarget; apply() } }
     @Published var screens: [NSScreen] = NSScreen.screens
     @Published var edgeWidth: Double    { didSet { Settings.edgeWidth = edgeWidth; apply() } }
@@ -173,7 +185,6 @@ final class SettingsModel: ObservableObject {
         alwaysShown = Settings.deckAlwaysShown
         pillHidden = Settings.deckPillHidden
         deckScale = Settings.deckScale
-        onLeftEdge = Settings.deckOnLeftEdge
         displayTarget = Settings.displayTarget
         screens = NSScreen.screens
         edgeWidth = Settings.edgeWidth
@@ -216,6 +227,7 @@ final class SettingsModel: ObservableObject {
     func syncFromDefaults() {
         syncing = true
         appLanguage = Settings.appLanguage
+        alwaysShown = Settings.deckAlwaysShown
         displayTarget = Settings.displayTarget
         tabPreview = Settings.tabPreview
         fontName = Settings.noteFontName
@@ -409,9 +421,23 @@ struct SettingsView: View {
             }
         }
         row(L10n.text("settings.deck.edge")) {
-            Picker("", selection: $model.onLeftEdge) {
-                Text(L10n.text("edge.right")).tag(false); Text(L10n.text("edge.left")).tag(true)
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 160)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.screens, id: \.self) { s in
+                    if let id = (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value {
+                        HStack(spacing: 10) {
+                            Picker("", selection: model.deckEdge(on: id)) {
+                                ForEach(DeckEdge.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.labelsHidden().pickerStyle(.segmented).frame(width: 180)
+                            if model.screens.count > 1 {
+                                Text(s.localizedName).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                Text(L10n.text("settings.deck.edge_top_help"))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         row(L10n.text("settings.deck.detection_area")) {
             VStack(alignment: .leading, spacing: 4) {

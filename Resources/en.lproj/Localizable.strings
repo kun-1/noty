@@ -47,6 +47,7 @@
 "display.named_main" = "%@ (Main)";
 "edge.left" = "Left";
 "edge.right" = "Right";
+"edge.top" = "Top";
 
 "export.archive_filename" = "Noty Archive-%@.stickies";
 "export.choose_folder" = "Choose a folder for %ld %@ files.";
@@ -70,6 +71,8 @@
 
 "help.cycle_colour" = "Cycle colour  ⌘.";
 "help.find" = "Find  ⌘F";
+"help.keep_deck_open" = "Keep the deck open";
+"help.unpin_deck" = "Let the deck fold away";
 "help.new_note" = "New Note  ⌥⌘N";
 "help.pick_colour" = "Cycle colour · right-click to pick";
 "help.pin" = "Pin so it stays open  ⌘P";
@@ -113,7 +116,7 @@
 "menu.deck_size" = "Deck size";
 "menu.deck_style" = "Deck style";
 "menu.display" = "Display";
-"menu.dock_left" = "Dock deck to left edge";
+"menu.dock_edge" = "Dock Deck To";
 "menu.edit" = "Edit";
 "menu.export" = "Export";
 "menu.hide" = "Hide Noty";
@@ -148,8 +151,9 @@
 "settings.deck.detection_area" = "Detection area";
 "settings.deck.detection_help" = "How far from the edge the pointer wakes the deck — %ld pt.";
 "settings.deck.display" = "Display";
-"settings.deck.drag_help" = "Hold ⌥ Option and drag the pill to move it to any screen, edge, or height.";
+"settings.deck.drag_help" = "Hold ⌥ Option and drag the pill to move it to any screen, along any edge — left, right, or top.";
 "settings.deck.edge" = "Edge";
+"settings.deck.edge_top_help" = "Each display keeps its own position. Along the top, the deck stays in the middle stretch, clear of the menus on the left and the status icons on the right.";
 "settings.deck.hover_open" = "Open a note by hovering its tab";
 "settings.deck.hover_open_help" = "Rest on a tab and it opens, no click needed. Off by default.";
 "settings.deck.hover_preview" = "Show preview on hover";

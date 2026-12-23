@@ -624,7 +624,7 @@ struct NoteEditorView: View {
     let note: Note
     @ObservedObject var deck: DeckModel
     unowned let controller: DeckController
-    var onRight: Bool = true
+    var edge: DeckEdge = .right
 
     @State private var text = ""
     @State private var title = ""
@@ -638,18 +638,26 @@ struct NoteEditorView: View {
     private var pal: NoteColor { note.palette }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if onRight { gutter; sheet } else { sheet; gutter }
+        Group {
+            // On the sides the tab faces into the screen. Along the top it stays
+            // where it hung, so the note drops down out of it.
+            switch edge {
+            case .right: HStack(spacing: 0) { gutter; sheet }
+            case .left:  HStack(spacing: 0) { sheet; gutter }
+            case .top:   VStack(spacing: 0) { gutter; sheet }
+            }
         }
-        .opacity(deck.detachingID == note.id ? 0 : 1)
         .frame(width: deck.noteSize.width, height: deck.noteSize.height)
         .background(
             noteShape
                 .fill(pal.paper)
-                .shadow(color: .black.opacity(0.34), radius: 28, x: onRight ? -12 : 12, y: 12)
+                .shadow(color: .black.opacity(0.34), radius: 28, x: edge.inward(12).width, y: 12)
         )
         .clipShape(noteShape)
         .overlay(noteShape.strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5))
+        // After the paper, not before it: a note being pulled off must not leave
+        // a blank sheet behind on the edge.
+        .opacity(deck.detachingID == note.id ? 0 : 1)
         .onAppear {
             text = note.body
             title = note.title
@@ -666,7 +674,14 @@ struct NoteEditorView: View {
     }
 
     /// Rounded where it leaves the deck, square where it meets the screen edge.
-    private var noteShape: UnevenRoundedRectangle { edgeTabShape(onRight: onRight, radius: 14) }
+    /// Along the top it hangs clear of the edge, so there it is rounded all round.
+    private var noteShape: UnevenRoundedRectangle {
+        edge.isTop
+            ? UnevenRoundedRectangle(cornerRadii: .init(topLeading: 14, bottomLeading: 14,
+                                                        bottomTrailing: 14, topTrailing: 14),
+                                     style: .continuous)
+            : edgeTabShape(edge, radius: 14)
+    }
 
     // MARK: The note itself
 
@@ -692,25 +707,35 @@ struct NoteEditorView: View {
     /// own and the label clipped into it, or the background bleeds across the note.
     private var gutter: some View {
         Rectangle()
-            .fill(pal.tab)
-            .frame(width: DeckGeom.gutterWidth)
+            .fill(edge.isTop ? pal.paper : pal.tab)
+            .frame(width: edge.isTop ? nil : DeckGeom.gutterWidth,
+                   height: edge.isTop ? 18 : nil)
             .overlay {
-                Text(note.displayTitle.uppercased())
-                    .font(Ink.tabFont)
-                    .tracking(Ink.tabTracking)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(pal.ink.opacity(0.7))
-                    .frame(width: DeckGeom.editorHeight - 44)
-                    .rotationEffect(.degrees(onRight ? 90 : -90))
+                if edge.isTop {
+                    // The title is upright just below; repeating it here only
+                    // clutters. A grip says what this strip is for.
+                    Capsule().fill(pal.ink.opacity(0.22)).frame(width: 36, height: 4)
+                } else {
+                    Text(note.displayTitle.uppercased())
+                        .font(Ink.tabFont)
+                        .tracking(Ink.tabTracking)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(pal.ink.opacity(0.7))
+                        .frame(width: DeckGeom.editorHeight - 44)
+                        .rotationEffect(edge.labelAngle)
+                }
             }
             .clipped()
             .contextMenu { NoteColorMenu(note: note) }
-            .overlay(alignment: onRight ? .trailing : .leading) {
-                EdgeLine()
-                    .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                    .foregroundStyle(pal.ink.opacity(0.22))
-                    .frame(width: 1)
+            .contentShape(Rectangle())
+            .overlay(alignment: edge.side) {
+                if !edge.isTop {
+                    EdgeLine()
+                        .stroke(style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                        .foregroundStyle(pal.ink.opacity(0.22))
+                        .frame(width: 1)
+                }
             }
             // Grab the tab and pull the note off the deck: past the threshold
             // the floating panel takes over under the cursor, and the sheet
@@ -720,7 +745,7 @@ struct NoteEditorView: View {
                 .onChanged { v in
                     if detaching {
                         FloatingNote.shared.dragTo(NSEvent.mouseLocation)
-                    } else if (onRight ? -v.translation.width : v.translation.width) > 40 {
+                    } else if edge.inwardTravel(v.translation) > 40 {
                         detaching = true
                         deck.isDragging = true
                         flush()

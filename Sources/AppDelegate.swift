@@ -117,9 +117,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deckManager.refreshAll()
     }
 
-    @objc func toggleDeckEdge() {
-        Settings.deckOnLeftEdge.toggle()
+    @objc func setDeckEdge(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? [Any], choice.count == 2,
+              let display = (choice[0] as? NSNumber)?.uint32Value,
+              let edge = (choice[1] as? String).flatMap(DeckEdge.init(rawValue:)) else { return }
+        var dock = Settings.dock(for: display)
+        dock.edge = edge
+        Settings.setDock(dock, for: display)
         deckManager.refreshAll()
+        SettingsWindow.shared.syncPreferences()
     }
 
     @objc func setDisplayTarget(_ sender: NSMenuItem) {

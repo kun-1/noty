@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import ServiceManagement
 
 /// The language macOS should use for Noty. `system` means there is no
@@ -65,12 +65,50 @@ enum Settings {
         set { d.set(newValue, forKey: "showOverFullScreen") }
     }
 
-    static var deckOnLeftEdge: Bool {
-        get { d.bool(forKey: "deckOnLeftEdge") }
-        set { d.set(newValue, forKey: "deckOnLeftEdge") }
+    /// Where the deck hangs on one display. Each display remembers its own.
+    ///
+    /// Until it is moved, a laptop's own screen keeps the deck at the side, and an
+    /// external one hangs it from the middle of the top edge, between the app's
+    /// menus and the status icons.
+    static func dock(for display: CGDirectDisplayID) -> DeckDock {
+        let key = displayKey(display)
+        if let hit = cachedDocks[key] { return hit }
+        var dock = DeckDock(edge: d.bool(forKey: "deckOnLeftEdge") ? .left : .right,
+                            x: 0.5, y: deckYRatio)
+        if CGDisplayIsBuiltin(display) == 0 { dock.edge = .top }
+        if let saved = (d.dictionary(forKey: "deckDocks") ?? [:])[key] as? [String: Any] {
+            if let edge = (saved["edge"] as? String).flatMap(DeckEdge.init(rawValue:)) { dock.edge = edge }
+            if let x = saved["x"] as? Double { dock.x = min(max(x, 0), 1) }
+            if let y = saved["y"] as? Double { dock.y = min(max(y, 0), 1) }
+            dock.keepOpen = saved["keepOpen"] as? Bool ?? false
+        }
+        cachedDocks[key] = dock
+        return dock
     }
 
-    /// Vertical position of the pill along the screen edge (0.0 = bottom, 1.0 = top).
+    static func setDock(_ dock: DeckDock, for display: CGDirectDisplayID) {
+        let key = displayKey(display)
+        var all = d.dictionary(forKey: "deckDocks") ?? [:]
+        all[key] = ["edge": dock.edge.rawValue, "x": Double(dock.x), "y": Double(dock.y),
+                    "keepOpen": dock.keepOpen]
+        d.set(all, forKey: "deckDocks")
+        cachedDocks[key] = dock
+    }
+    private static var cachedDocks: [String: DeckDock] = [:]
+
+    /// Display IDs are handed out afresh as monitors come and go; the UUID stays.
+    private static func displayKey(_ display: CGDirectDisplayID) -> String {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else {
+            return "id:\(display)"
+        }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    /// Whether macOS hides the menu bar until the pointer reaches the top.
+    static var menuBarAutoHides: Bool { d.bool(forKey: "_HIHideMenuBar") }
+
+    /// Vertical position of the pill along a side edge (0.0 = bottom, 1.0 = top),
+    /// for displays that have no position of their own yet.
     static var deckYRatio: CGFloat {
         get {
             if let hit = cachedYRatio { return hit }

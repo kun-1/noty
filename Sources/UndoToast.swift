@@ -31,7 +31,7 @@ final class UndoToast {
         p.isReleasedWhenClosed = false
         p.contentView = NSHostingView(rootView: UndoToastView(pending: pending))
 
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let screen = NSScreen.containing(NSEvent.mouseLocation) ?? NSScreen.main
         if let vis = screen?.visibleFrame {
             p.setFrameOrigin(NSPoint(x: vis.midX - 134, y: vis.minY + 34))
         }

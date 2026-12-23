@@ -74,6 +74,16 @@ struct NoteColor {
         default: Self.hex(0xE9E6DE)
         }
     }
+    /// The same four markers, brighter: in the top tray a note is a small chip
+    /// among others, and paper tints that work as a whole sheet all look alike.
+    var chip: Color {
+        switch markerID {
+        case 4: Self.hex(0xB5D6F4)
+        case 5: Self.hex(0xBFE0B0)
+        case 0: Self.hex(0xFAD67C)
+        default: Self.hex(0xF6CDB8)
+        }
+    }
 
     static let defaultIndex = 7
     // Keep all eight legacy slots and archive names. Only their presentation
