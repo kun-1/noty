@@ -95,7 +95,9 @@ enum LocalizationTests {
     }
 
     private static func testLanguagePreference(check: Check) {
-        let suite = "app.noty.localization-tests.\(UUID().uuidString)"
+        // One name for every run: the system leaves an empty file behind for each.
+        let suite = "app.noty.localization-tests"
+        UserDefaults.standard.removePersistentDomain(forName: suite)
         guard let defaults = UserDefaults(suiteName: suite) else {
             check(false, "an isolated defaults suite must be available")
             return
