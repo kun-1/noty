@@ -214,7 +214,7 @@ enum DeckGeom {
     }
 
     /// Hover preview card.
-    static let previewWidth: CGFloat = 210
+    static let previewWidth: CGFloat = 360
 
     // Top tray — the pill grown wide enough to read. The deck size setting counts
     // for a third below 100%: type that works as a sliver on the side is too
@@ -292,8 +292,9 @@ enum DeckGeom {
         return lay
     }
     static let previewGap: CGFloat = 10
-    /// The tallest the card gets: a title and four lines.
-    static let previewHeight: CGFloat = 120
+    /// The tallest the card gets before it scrolls.
+    static let previewHeight: CGFloat = 380
+    static let previewHeader: CGFloat = 34
 
     /// Rendered width of a tab label, used to size the strip that shows it.
     /// Must use the same face the tab draws with or the strip will not fit.
@@ -341,10 +342,10 @@ enum DeckGeom {
     /// pulled sticky would — so there is no gap between note and deck to tune.
     /// A little wider than the note so the lean has somewhere to go, and it grows
     /// with the note when the corner is dragged.
-    static var expandedWidth: CGFloat { max(fanWidth, editorWidth) + 22 }
+    static var expandedWidth: CGFloat { max(tabWidth + previewGap + previewWidth, editorWidth) + 22 }
     /// Same, for a deck hanging from the top. The note's shadow falls downwards,
     /// so it gets more room than the sides need.
-    static var expandedHeight: CGFloat { max(fanWidth + previewHeight, editorHeight) + noteGap + 44 }
+    static var expandedHeight: CGFloat { max(depth(.top) + previewGap + previewHeight, noteGap + editorHeight) + 44 }
 
     /// The open note's extent along the docked edge.
     static func noteLength(_ edge: DeckEdge) -> CGFloat { edge.isTop ? editorWidth : editorHeight }

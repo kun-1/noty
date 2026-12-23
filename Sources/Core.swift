@@ -434,6 +434,36 @@ enum Tasks {
 
     static func isTask(_ line: some StringProtocol) -> Bool { marker(of: line) != nil }
 
+    /// A task line in either form, ☐/☑ or `- [ ]`, already trimmed.
+    static func parse(_ line: String) -> (done: Bool, text: String)? {
+        if let mark = marker(of: line) { return (mark == done, stripped(line)) }
+        let full = NSRange(location: 0, length: (line as NSString).length)
+        for (pattern, isDone) in [(openMarkdown, false), (doneMarkdown, true)] {
+            if let m = pattern.firstMatch(in: line, range: full) {
+                return (isDone, (line as NSString).substring(from: NSMaxRange(m.range)))
+            }
+        }
+        return nil
+    }
+
+    /// The body with one task ticked or unticked, or nil if that line is not one.
+    /// Whichever form the line is written in, it stays in.
+    static func toggling(line index: Int, in body: String) -> String? {
+        var lines = body.components(separatedBy: "\n")
+        guard lines.indices.contains(index) else { return nil }
+        let line = lines[index]
+        guard let task = parse(line.trimmingCharacters(in: .whitespaces)) else { return nil }
+        let swaps = task.done
+            ? [(String(done), String(open)), ("[x]", "[ ]"), ("[X]", "[ ]")]
+            : [(String(open), String(done)), ("[ ]", "[x]")]
+        // The marker comes before any text, so the earliest one is it.
+        let found = swaps.compactMap { from, to in line.range(of: from).map { ($0, to) } }
+            .min { $0.0.lowerBound < $1.0.lowerBound }
+        guard let (range, to) = found else { return nil }
+        lines[index].replaceSubrange(range, with: to)
+        return lines.joined(separator: "\n")
+    }
+
     /// Strip the marker for display in lists and titles.
     static func stripped(_ line: some StringProtocol) -> String {
         guard isTask(line) else { return String(line) }

@@ -94,6 +94,11 @@ final class NoteStore: ObservableObject {
         store.upsert(notes[i])
     }
 
+    func toggleTask(id: String, line: Int) {
+        guard let note = note(id: id), let body = Tasks.toggling(line: line, in: note.body) else { return }
+        updateBody(id: id, body: body)
+    }
+
     func togglePin(id: String) {
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
         notes[i].pinned.toggle()

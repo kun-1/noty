@@ -159,6 +159,8 @@ struct FanColumn: View {
     @State private var previewNoteID: String?
     /// Where the pointer was along the edge when the preview was asked for.
     @State private var previewPointer: CGFloat = 0
+    /// The card is as tall as its note, so its place depends on its real size.
+    @State private var previewLength: CGFloat = 0
     @State private var dragID: String?
     @State private var dragTarget: Int = 0
     /// A tray that is kept open steps back once the pointer has left it, so what
@@ -185,9 +187,15 @@ struct FanColumn: View {
     /// Level with its tab. A scrolled list has moved its tabs, so there the card
     /// follows the pointer; and it never runs off the end of the screen.
     private var previewStart: CGFloat {
+        if edge.isTop {
+            // Centred under its chip.
+            let middle = scrolls ? previewPointer - start
+                                 : layout.offset(previewIndex) + layout.length(previewIndex) / 2
+            let ideal = middle - DeckGeom.previewWidth / 2
+            return min(max(ideal, 10 - start), layout.panelHeight - start - DeckGeom.previewWidth - 10)
+        }
         let ideal = scrolls ? previewPointer - start - 20 : layout.offset(previewIndex)
-        let card = edge.isTop ? DeckGeom.previewWidth : DeckGeom.previewHeight
-        return min(ideal, layout.panelHeight - start - card - 10)
+        return min(ideal, layout.panelHeight - start - previewLength - 10)
     }
 
     var body: some View {
@@ -218,6 +226,12 @@ struct FanColumn: View {
                     previewNoteID = nil
                     open(previewNote)
                 }
+                // Another note's card starts at its own top, not scrolled.
+                .id(previewNote.id)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    previewLength = frame.height
+                    deck.previewFrame = frame
+                }
                 .padding(edge.along, previewStart)
                 .padding(edge.docked, DeckGeom.depth(edge) + DeckGeom.previewGap)
                 .transition(.asymmetric(
@@ -231,8 +245,8 @@ struct FanColumn: View {
         }
         // The card sits outside the strip that keeps the deck open, so the
         // controller has to know it is there or reaching for it closes both.
-        .onChange(of: activePreviewNote?.id) { _, id in deck.previewShowing = id != nil }
-        .onDisappear { deck.previewShowing = false }
+        .onChange(of: activePreviewNote?.id) { _, id in if id == nil { deck.previewFrame = nil } }
+        .onDisappear { deck.previewFrame = nil }
         .onChange(of: deck.revealTick) { _, _ in
             appeared = false
             previewNoteID = nil
@@ -891,93 +905,6 @@ struct ChipTab: View {
         .onHover { onHoverChanged($0) }
         .noteContextMenu(note)
         .help(note.displayTitle)
-    }
-}
-
-/// Flyout preview card showing a note's title, checklist progress, and body snippet on tab hover.
-struct NotePreviewCard: View {
-    let note: Note
-    let edge: DeckEdge
-    var onHoverChanged: ((Bool) -> Void)? = nil
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(edge.isTop ? note.palette.chip : note.palette.dash)
-                        .frame(width: 7, height: 7)
-                    Text(note.displayTitle)
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(note.palette.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let prog = note.taskProgress {
-                        Text("\(prog.done)/\(prog.total)")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(note.palette.ink.opacity(0.65))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(note.palette.ink.opacity(0.12)))
-                    }
-                    if note.pinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 8.5))
-                            .foregroundStyle(note.palette.ink.opacity(0.7))
-                    }
-                }
-
-                let lines = note.body.split(whereSeparator: \.isNewline).map(String.init)
-                let previewLines = Array((note.hasCustomTitle ? lines : Array(lines.dropFirst())).prefix(4))
-                if !previewLines.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(previewLines.enumerated()), id: \.offset) { _, line in
-                            if Tasks.isTask(line) {
-                                let isDone = Tasks.marker(of: line) == Tasks.done
-                                HStack(spacing: 4) {
-                                    // Done tasks dim in the note's own ink, exactly as the
-                                    // editor draws them. Color.secondary follows the system
-                                    // appearance, not the paper — near-white in dark mode.
-                                    Image(systemName: isDone ? "checkmark.square.fill" : "square")
-                                        .font(.system(size: 8.5))
-                                        .foregroundStyle(note.palette.ink.opacity(isDone ? 0.45 : 0.75))
-                                    Text(Tasks.stripped(line))
-                                        .font(.system(size: 10.5))
-                                        .strikethrough(isDone, color: note.palette.ink.opacity(0.45))
-                                        .foregroundStyle(note.palette.ink.opacity(isDone ? 0.45 : 0.85))
-                                        .lineLimit(1)
-                                }
-                            } else {
-                                Text(line)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(note.palette.ink.opacity(0.8))
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                } else {
-                    Text(L10n.text("note.empty"))
-                        .font(.system(size: 10).italic())
-                        .foregroundStyle(note.palette.ink.opacity(0.45))
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(width: DeckGeom.previewWidth, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(note.palette.paper)
-                    .shadow(color: .black.opacity(0.26), radius: 9, x: edge.inward(3).width, y: 2)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(note.palette.ink.opacity(0.12), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { onHoverChanged?($0) }
     }
 }
 

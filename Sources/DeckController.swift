@@ -62,9 +62,10 @@ final class DeckModel: ObservableObject {
     /// floating panel tracks the pointer, but the view stays in the hierarchy —
     /// removing it would kill the very drag gesture steering the detach.
     @Published var detachingID: String?
-    /// A preview card is up. Not published: only the controller's hit-testing
-    /// reads it.
-    var previewShowing = false
+    /// Where the preview card is, from the panel's top left, while one is up. Not
+    /// published: only the controller's hit-testing reads it.
+    var previewFrame: CGRect?
+    var previewShowing: Bool { previewFrame != nil }
     /// The note's extent along the edge at the moment it opened. Its position is
     /// anchored from this and nothing else — recomputing it from a size that
     /// changes mid-resize makes the note jump the instant the drag ends.
@@ -204,6 +205,7 @@ final class DeckController: NSObject {
     /// turns vertically — without this the tabs past the end are unreachable.
     private func sidewaysScroll(_ event: NSEvent) -> NSEvent? {
         guard event.window === panel, model.edge.isTop, model.showAll, model.state == .fan,
+              !pointerOnPreview,        // a long note scrolls down, not sideways
               abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
               let cg = event.cgEvent?.copy() else { return nil }
         noteActivity()
@@ -442,7 +444,9 @@ final class DeckController: NSObject {
             }
             let idle = Date().timeIntervalSince(self.lastActivity)
             switch self.model.state {
-            case .fan where idle > Settings.fanIdleTimeout:
+            // Reading a card is a still pointer too; give it as long as a note.
+            case .fan where idle > (self.model.previewShowing ? Settings.noteIdleTimeout
+                                                               : Settings.fanIdleTimeout):
                 self.collapse()
             case .expanded where idle > Settings.noteIdleTimeout && !self.openNoteIsPinned:
                 self.dismiss()
@@ -575,14 +579,10 @@ final class DeckController: NSObject {
 
     /// The panel is wide enough to hold an open note, but the deck itself only
     /// occupies the strip against the screen edge — that strip is what "leaving
-    /// the deck" means. It widens to take in a preview card while one is up.
+    /// the deck" means. A preview card counts too; see `pointerInHotZone`.
     private var hotZone: NSRect {
         let f = panel.frame
         var depth = DeckGeom.fanWidth + 20
-        if model.previewShowing {
-            let card = model.edge.isTop ? DeckGeom.previewHeight : DeckGeom.previewWidth
-            depth = max(depth, DeckGeom.depth(model.edge) + DeckGeom.previewGap + card + 10)
-        }
         switch model.edge {
         case .left:  return NSRect(x: f.minX, y: f.minY, width: depth, height: f.height)
         case .right: return NSRect(x: f.maxX - depth, y: f.minY, width: depth, height: f.height)
@@ -597,8 +597,7 @@ final class DeckController: NSObject {
                                       showAll: model.showAll, style: model.style,
                                       menusEnd: menusEnd)
             let start = DeckGeom.fanStart(lay, dock: model.dock, noteCount: active.count)
-            var length = min(lay.stackHeight, lay.cap)
-            if model.previewShowing { length = max(length, DeckGeom.previewWidth) }
+            let length = min(lay.stackHeight, lay.cap)
             return NSRect(x: f.minX + start - 24, y: f.maxY - depth, width: length + 48, height: depth)
         }
     }
@@ -612,7 +611,17 @@ final class DeckController: NSObject {
     /// `NSMouseInRect`, not `contains`: a pointer pushed against the top of the
     /// screen reports y == maxY, which `contains` counts as outside. The deck
     /// would fold away under a pointer resting exactly where it belongs.
-    var pointerInHotZone: Bool { NSMouseInRect(NSEvent.mouseLocation, hotZone, false) }
+    var pointerInHotZone: Bool {
+        let p = NSEvent.mouseLocation
+        return NSMouseInRect(p, hotZone, false) || pointerOnPreview
+    }
+
+    /// Over the card, or in the gap between it and its tab.
+    private var pointerOnPreview: Bool {
+        guard let card = model.previewFrame else { return false }
+        let f = panel.frame, p = NSEvent.mouseLocation
+        return card.insetBy(dx: -14, dy: -14).contains(CGPoint(x: p.x - f.minX, y: f.maxY - p.y))
+    }
 
     /// Pointer position along the docked edge, in the panel's own coordinates.
     var pointerAlongEdge: CGFloat {

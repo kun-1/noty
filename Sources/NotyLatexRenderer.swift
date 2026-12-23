@@ -32,7 +32,7 @@ struct NotyLatexRenderer: LatexRenderer {
         return LatexRenderResult(image: image, size: size, baselineOffset: -font.descender)
     }
 
-    private static func displayText(_ source: String) -> String? {
+    static func displayText(_ source: String) -> String? {
         var result = source
         let commands: [(String, String)] = [
             ("\\alpha", "α"), ("\\beta", "β"), ("\\gamma", "γ"), ("\\delta", "δ"),
